@@ -1,0 +1,29 @@
+{
+  "name": "koemelo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5174",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5174"
+  },
+  "dependencies": {
+    "@mediabunny/aac-encoder": "1.66.8",
+    "@mediapipe/tasks-audio": "^0.10.14",
+    "lucide-react": "^0.475.0",
+    "mediabunny": "1.66.8",
+    "mp4-muxer": "^5.1.4",
+    "mp4box": "2.6.0",
+    "onnxruntime-web": "^1.31.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

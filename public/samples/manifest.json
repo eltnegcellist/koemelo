@@ -1,0 +1,166 @@
+{
+  "drums": {
+    "clap": "/samples/drum_clap.mp3",
+    "crash": "/samples/drum_crash.mp3",
+    "hh_closed": "/samples/drum_hh_closed.mp3",
+    "hh_open": "/samples/drum_hh_open.mp3",
+    "kick": "/samples/drum_kick.mp3",
+    "ride": "/samples/drum_ride.mp3",
+    "rim": "/samples/drum_rim.mp3",
+    "shaker": "/samples/drum_shaker.mp3",
+    "snare": "/samples/drum_snare.mp3"
+  },
+  "instruments": {
+    "piano": {
+      "44": "/samples/inst_piano_44.mp3",
+      "48": "/samples/inst_piano_48.mp3",
+      "52": "/samples/inst_piano_52.mp3",
+      "56": "/samples/inst_piano_56.mp3",
+      "60": "/samples/inst_piano_60.mp3",
+      "64": "/samples/inst_piano_64.mp3",
+      "68": "/samples/inst_piano_68.mp3",
+      "72": "/samples/inst_piano_72.mp3",
+      "76": "/samples/inst_piano_76.mp3",
+      "80": "/samples/inst_piano_80.mp3"
+    },
+    "epiano": {
+      "44": "/samples/inst_epiano_44.mp3",
+      "48": "/samples/inst_epiano_48.mp3",
+      "52": "/samples/inst_epiano_52.mp3",
+      "56": "/samples/inst_epiano_56.mp3",
+      "60": "/samples/inst_epiano_60.mp3",
+      "64": "/samples/inst_epiano_64.mp3",
+      "68": "/samples/inst_epiano_68.mp3",
+      "72": "/samples/inst_epiano_72.mp3",
+      "76": "/samples/inst_epiano_76.mp3",
+      "80": "/samples/inst_epiano_80.mp3"
+    },
+    "musicbox": {
+      "56": "/samples/inst_musicbox_56.mp3",
+      "60": "/samples/inst_musicbox_60.mp3",
+      "64": "/samples/inst_musicbox_64.mp3",
+      "68": "/samples/inst_musicbox_68.mp3",
+      "72": "/samples/inst_musicbox_72.mp3",
+      "76": "/samples/inst_musicbox_76.mp3",
+      "80": "/samples/inst_musicbox_80.mp3",
+      "84": "/samples/inst_musicbox_84.mp3"
+    },
+    "vibraphone": {
+      "56": "/samples/inst_vibraphone_56.mp3",
+      "60": "/samples/inst_vibraphone_60.mp3",
+      "64": "/samples/inst_vibraphone_64.mp3",
+      "68": "/samples/inst_vibraphone_68.mp3",
+      "72": "/samples/inst_vibraphone_72.mp3",
+      "76": "/samples/inst_vibraphone_76.mp3",
+      "80": "/samples/inst_vibraphone_80.mp3",
+      "84": "/samples/inst_vibraphone_84.mp3"
+    },
+    "marimba": {
+      "44": "/samples/inst_marimba_44.mp3",
+      "48": "/samples/inst_marimba_48.mp3",
+      "52": "/samples/inst_marimba_52.mp3",
+      "56": "/samples/inst_marimba_56.mp3",
+      "60": "/samples/inst_marimba_60.mp3",
+      "64": "/samples/inst_marimba_64.mp3",
+      "68": "/samples/inst_marimba_68.mp3",
+      "72": "/samples/inst_marimba_72.mp3",
+      "76": "/samples/inst_marimba_76.mp3",
+      "80": "/samples/inst_marimba_80.mp3"
+    },
+    "guitar": {
+      "44": "/samples/inst_guitar_44.mp3",
+      "48": "/samples/inst_guitar_48.mp3",
+      "52": "/samples/inst_guitar_52.mp3",
+      "56": "/samples/inst_guitar_56.mp3",
+      "60": "/samples/inst_guitar_60.mp3",
+      "64": "/samples/inst_guitar_64.mp3",
+      "68": "/samples/inst_guitar_68.mp3",
+      "72": "/samples/inst_guitar_72.mp3",
+      "76": "/samples/inst_guitar_76.mp3",
+      "80": "/samples/inst_guitar_80.mp3"
+    },
+    "ac_bass": {
+      "32": "/samples/inst_ac_bass_32.mp3",
+      "36": "/samples/inst_ac_bass_36.mp3",
+      "40": "/samples/inst_ac_bass_40.mp3",
+      "44": "/samples/inst_ac_bass_44.mp3",
+      "48": "/samples/inst_ac_bass_48.mp3",
+      "52": "/samples/inst_ac_bass_52.mp3",
+      "56": "/samples/inst_ac_bass_56.mp3"
+    },
+    "f_bass": {
+      "32": "/samples/inst_f_bass_32.mp3",
+      "36": "/samples/inst_f_bass_36.mp3",
+      "40": "/samples/inst_f_bass_40.mp3",
+      "44": "/samples/inst_f_bass_44.mp3",
+      "48": "/samples/inst_f_bass_48.mp3",
+      "52": "/samples/inst_f_bass_52.mp3",
+      "56": "/samples/inst_f_bass_56.mp3"
+    },
+    "s_bass": {
+      "32": "/samples/inst_s_bass_32.mp3",
+      "36": "/samples/inst_s_bass_36.mp3",
+      "40": "/samples/inst_s_bass_40.mp3",
+      "44": "/samples/inst_s_bass_44.mp3",
+      "48": "/samples/inst_s_bass_48.mp3",
+      "52": "/samples/inst_s_bass_52.mp3",
+      "56": "/samples/inst_s_bass_56.mp3"
+    },
+    "harp": {
+      "44": "/samples/inst_harp_44.mp3",
+      "48": "/samples/inst_harp_48.mp3",
+      "52": "/samples/inst_harp_52.mp3",
+      "56": "/samples/inst_harp_56.mp3",
+      "60": "/samples/inst_harp_60.mp3",
+      "64": "/samples/inst_harp_64.mp3",
+      "68": "/samples/inst_harp_68.mp3",
+      "72": "/samples/inst_harp_72.mp3",
+      "76": "/samples/inst_harp_76.mp3",
+      "80": "/samples/inst_harp_80.mp3"
+    },
+    "strings": {
+      "44": "/samples/inst_strings_44.mp3",
+      "48": "/samples/inst_strings_48.mp3",
+      "52": "/samples/inst_strings_52.mp3",
+      "56": "/samples/inst_strings_56.mp3",
+      "60": "/samples/inst_strings_60.mp3",
+      "64": "/samples/inst_strings_64.mp3",
+      "68": "/samples/inst_strings_68.mp3",
+      "72": "/samples/inst_strings_72.mp3",
+      "76": "/samples/inst_strings_76.mp3",
+      "80": "/samples/inst_strings_80.mp3"
+    },
+    "trumpet": {
+      "56": "/samples/inst_trumpet_56.mp3",
+      "60": "/samples/inst_trumpet_60.mp3",
+      "64": "/samples/inst_trumpet_64.mp3",
+      "68": "/samples/inst_trumpet_68.mp3",
+      "72": "/samples/inst_trumpet_72.mp3",
+      "76": "/samples/inst_trumpet_76.mp3",
+      "80": "/samples/inst_trumpet_80.mp3",
+      "84": "/samples/inst_trumpet_84.mp3"
+    },
+    "brass": {
+      "44": "/samples/inst_brass_44.mp3",
+      "48": "/samples/inst_brass_48.mp3",
+      "52": "/samples/inst_brass_52.mp3",
+      "56": "/samples/inst_brass_56.mp3",
+      "60": "/samples/inst_brass_60.mp3",
+      "64": "/samples/inst_brass_64.mp3",
+      "68": "/samples/inst_brass_68.mp3",
+      "72": "/samples/inst_brass_72.mp3",
+      "76": "/samples/inst_brass_76.mp3",
+      "80": "/samples/inst_brass_80.mp3"
+    },
+    "steel": {
+      "56": "/samples/inst_steel_56.mp3",
+      "60": "/samples/inst_steel_60.mp3",
+      "64": "/samples/inst_steel_64.mp3",
+      "68": "/samples/inst_steel_68.mp3",
+      "72": "/samples/inst_steel_72.mp3",
+      "76": "/samples/inst_steel_76.mp3",
+      "80": "/samples/inst_steel_80.mp3",
+      "84": "/samples/inst_steel_84.mp3"
+    }
+  }
+}

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Fast AAC packet cache parity</title>
+<input id="fixtures" type="file" multiple>
+<script type="module">
+import { openMp4Audio } from "/src/audio/mp4Audio.ts";
+
+window.verifyPacketCache = async () => {
+  const results = [];
+  for (const file of document.querySelector("#fixtures").files) {
+    const duration = (await openMp4Audio(file)).durationSec;
+    if (duration < 3) throw Error("fixture needs at least 3 seconds");
+    // Overlap, reversed ordering, clipping at EOF, and widely separated
+    // regions (a longer fixture crosses the per-reader LRU entry limit).
+    const windows = [[0, 1.9], [.45, 2.5], [.45, 2.5], [.9, 2.3], [.2, 1.2],
+      [duration - 2.2, duration - .1], [duration - 2.6, duration], [0, 1.9]];
+    if (duration > 25) windows.splice(5, 0, [1.4, 24.5], [21.8, 24.8], [.45, 2.5]);
+
+    async function run(reusePackets, spans) {
+      let calls = 0, bytes = 0, max = 0, callsFirst = 0;
+      const reader = await openMp4Audio({
+        name: file.name, type: file.type, size: file.size,
+        slice(from, to) {
+          calls++;
+          bytes += to - from;
+          max = Math.max(max, to - from);
+          return file.slice(from, to);
+        },
+      });
+      calls = bytes = max = 0; // count media reads, not the movie index
+      const start = performance.now();
+      const out = [];
+      for (const [from, to] of spans) {
+        out.push(await reader.read(from, to, { reusePackets }));
+        if (out.length === 1) callsFirst = calls;
+      }
+      return { calls, bytes, max, callsFirst, ms: Math.round(performance.now() - start), out };
+    }
+
+    const { out: x, ...base } = await run(false, windows);
+    const { out: y, ...cached } = await run(true, windows);
+    const { out: z, ...firstCached } = await run(true, windows.slice(0, 1));
+    const eq = (x, y) => {
+      if (x.length !== y.length) return false;
+      const yBits = new Uint32Array(y.buffer, y.byteOffset, y.length);
+      return new Uint32Array(x.buffer, x.byteOffset, x.length).every((bits, i) => bits === yBits[i]);
+    };
+    const sampleExact = eq(x[0], z[0]) && x.every((v, i) => eq(v, y[i]));
+    const nonzero = x.some(a => a.some(v => Math.abs(v) > .01));
+    results.push({ name: file.name, sampleExact, nonzero, base, cached, firstCached });
+  }
+  return results;
+};
+</script>
+</html>
