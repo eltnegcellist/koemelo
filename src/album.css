@@ -38,7 +38,29 @@ html body{background:#fffcf7;background-image:none;color:#3b322c}
 .choices,.quality,.guide{text-align:center}
 .hint{display:block;font-size:13px;color:var(--muted);margin:10px 0 13px}
 .choice-row,.save-actions{gap:10px}
-.studio .choice-row .btn,.save-actions .btn{flex:1;min-height:52px;padding:8px 4px;background:transparent;border-color:#81958c}
+.studio .choice-row .btn,.save-actions .btn{flex:1;min-height:52px;padding:8px 12px;background:transparent;border-color:#81958c;white-space:nowrap}
+.studio .save-modal-card{max-width:380px;width:100%;margin:auto;text-align:left}
+.save-modal-actions{display:grid;gap:10px}
+.studio .save-modal-actions .btn{width:100%;min-height:50px;justify-content:center;white-space:nowrap}
+.caption-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 14px}
+@media(max-width:760px){.caption-meta{justify-content:center}}
+.studio .voice-count-btn{display:inline-flex;align-items:center;gap:5px;padding:4px 11px;min-height:34px;border-radius:999px;border:1.5px solid #e7d9c9;background:#fff8f0;color:#4a3f38;font-size:13px;font-weight:700;cursor:pointer}
+.studio .voice-count-btn:hover{background:#fff0ee;border-color:#f3b5ae;color:#d65c52}
+.studio .used-voices-card{max-width:460px;width:100%;margin:auto;text-align:left}
+.used-voices-list{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.used-voice-item{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:14px;background:#ffffff;border:1.5px solid #efe7db}
+.used-voice-row{display:flex;align-items:center;gap:10px}
+.used-voice-preview{position:relative;border-radius:12px;overflow:hidden;background:#f5efe5;aspect-ratio:16/10;max-height:190px;display:flex;align-items:center;justify-content:center}
+.used-voice-loading{position:absolute;font-size:12.5px;font-weight:700;color:var(--muted)}
+.used-voice-video{width:100%;height:100%;object-fit:contain;display:block;opacity:0;transition:opacity .15s}
+.used-voice-video.ready{opacity:1;background:#10131c}
+.used-voice-item.rejected{background:#faf6f2;opacity:.75}
+.used-voice-info{flex:1;min-width:0}
+.used-voice-info strong{display:block;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.used-voice-info small{display:block;font-size:12px;color:var(--muted);margin-top:2px}
+.studio .mini-play.used-voice-play{width:56px;height:56px;flex-shrink:0}
+.studio .mini-play.used-voice-play svg{width:22px;height:22px}
+.studio .btn.used-voice-toggle{min-height:28px;padding:2px 8px;font-size:11px;gap:4px;white-space:nowrap;flex-shrink:0}
 .studio .choice-row .btn:only-child{background:var(--accent);color:white}
 .choices>[role=status]{display:block;padding-top:10px}
 .choices>.text-link{margin:0 8px}
@@ -173,3 +195,17 @@ body:has(dialog[open]){overflow:hidden}
 .arrangement label{font-size:14px;font-weight:700;min-width:0}
 .arrangement .select-box{display:block;width:100%;margin-top:6px;min-height:46px}
 .arrangement .subtle{margin:-8px 0 0}
+.studio .compose-stage{max-width:560px;margin:10px auto 24px;padding:28px 24px 24px;text-align:center}
+.compose-sleeve{width:min(48%,168px);margin:0 auto 18px}
+.compose-stage-top{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.compose-stage-top .eyebrow{margin-bottom:0}
+.compose-elapsed{font-size:13px;font-weight:700;color:#2c5e54;background:#e8f1ea;padding:4px 11px;border-radius:999px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.studio .compose-stage-title{font-family:"Zen Maru Gothic","Hiragino Maru Gothic ProN",sans-serif;font-weight:900;font-size:22px;margin:6px 0 16px;color:var(--ink)}
+.compose-bar{margin:0 0 10px}
+.compose-stage-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;color:var(--ink);margin-bottom:16px;text-align:left}
+.compose-stage-meta strong{color:#d65c52;font-variant-numeric:tabular-nums;white-space:nowrap}
+.compose-steps{display:flex;justify-content:center;gap:8px;list-style:none;margin:0 0 16px;padding:0;flex-wrap:wrap}
+.compose-steps li{font-size:12.5px;font-weight:700;padding:5px 11px;border-radius:999px;background:#f5efe5;color:#8a7f76}
+.compose-steps li.done{background:#e8f1ea;color:#27564d}
+.compose-steps li.active{background:#fff0ee;color:#d65c52;box-shadow:inset 0 0 0 1.5px #f3b5ae}
+.compose-stage-note{margin:0;font-size:13px!important;line-height:1.65!important}

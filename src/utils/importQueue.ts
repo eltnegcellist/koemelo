@@ -39,14 +39,15 @@ export async function collectCameraFiles(root: FileSystemDirectoryHandle, errors
   return items;
 }
 
-export async function prepareImport(item: ImportItem) {
+export async function prepareImport(item: ImportItem, knownSizes?: ReadonlySet<number>) {
   try {
     const file = item.file ?? await openVideoFile(item.handle);
     if (!isVideo(file)) return { kind: "ignore" } as const;
     if (!file.size) throw new Error("動画データが空でした。端末に保存してから選び直してください。");
-    // Read once per file: <=64MB clips prefetch full bytes for zero-extra-seek decode;
-    // larger 4K clips prefetch only the first 64KB and share it with MP4 header parsing.
-    if (file.size <= FULL_PREFETCH_LIMIT) {
+    // Read once per file: <=64MB new clips prefetch full bytes for zero-extra-seek decode;
+    // larger 4K clips and likely-duplicate files (size matches an already-imported video)
+    // prefetch only the first 64KB so duplicate checks never read tens of MB into memory.
+    if (file.size <= FULL_PREFETCH_LIMIT && !knownSizes?.has(file.size)) {
       const fullBuffer = await readLocalVideoRange(file, 0, file.size);
       const head = fullBuffer.byteLength > HEAD_PREFETCH_BYTES ? fullBuffer.slice(0, HEAD_PREFETCH_BYTES) : fullBuffer;
       const fingerprint = await sourceFingerprintFromHead(file.size, head);

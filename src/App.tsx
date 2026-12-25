@@ -133,6 +133,7 @@ export default function App() {
   const pendingLimit = useRef(0);
   const remainingRecentItemsRef = useRef<ImportItem[]>([]);
   const [remainingRecentCount, setRemainingRecentCount] = useState(0);
+  const [allFolderVideosImported, setAllFolderVideosImported] = useState(false);
   const [limit,setLimit] = useState(() => {
     try { const n = Number(localStorage.getItem("babybeat.recent")); return [10,30,50,100].includes(n) ? n : 30; }
     catch { return 30; }
@@ -509,6 +510,7 @@ export default function App() {
         if (v.length) setVideos(v);
         if (c.length) setClips(c);
         if (s.length) setTab("album");
+        else if (c.some(isApprovedBabyVoice)) setTab("compose");
         if (s.length) setSongs(s);
         setLegacyBlobBytes(lBytes);
         setNeedsVideoPermission(needsPerm);
@@ -562,7 +564,10 @@ export default function App() {
 
   const approvedClips = clips.filter((c) => c.status === "approved");
   const babyApprovedCount = approvedClips.filter(isApprovedBabyVoice).length;
-  const firstMvPending = songs.length === 0;
+  const firstMvPending = songs.length === 0 && (
+    babyApprovedCount === 0 || firstImportActive || firstMvFailed ||
+    pendingAutoCompose || (composing && autoComposedRef.current)
+  );
   // A running intake batch outlives the first composition. Once a song exists
   // (including on restore), never let that batch resurrect the onboarding UI.
   const showFirstMvProgress = firstMvPending && (firstMvFailed || pendingAutoCompose || firstImportActive ||
@@ -626,7 +631,7 @@ export default function App() {
   const handleFileArray = async (items: ImportItem[], errors: string[] = [], started = performance.now(), recent = 0) => {
     if (items.length === 0 || extracting || pickerLockRef.current) return;
 
-    const firstImport = songs.length === 0;
+    const firstImport = songs.length === 0 && babyApprovedCount === 0;
     const target = Math.min(recent || items.length, items.length);
     const batch = ++activeBatch.current;
     autoEligible.current = firstImport;
@@ -669,6 +674,11 @@ export default function App() {
     if (!bgTrimRunningRef.current) setBgTrimProgress(null);
     let autoMoved = false;
     const knownSources = new Map(videos.filter((v) => v.fingerprint).map((v) => [v.fingerprint!, v]));
+    const knownSizes = new Set<number>();
+    for (const v of videos) {
+      const size = Number(v.fingerprint?.split(":")[1]);
+      if (Number.isFinite(size) && size > 0) knownSizes.add(size);
+    }
 
 
     let next: ReturnType<typeof prepareImport> | undefined;
@@ -692,22 +702,28 @@ export default function App() {
       let i = 0;
       for (; i < items.length && succeeded < target; i++) {
         const count = recent ? succeeded : i;
+        const alreadyDone = skipped + reconnected;
+        const checkingOnly = Boolean(recent && succeeded === 0 && alreadyDone > 0);
+        const progressProcessed = checkingOnly ? i : count;
+        const progressTotal = checkingOnly ? items.length : target;
         await checkpoint();
         await waitWhileComposing();
         const { file, handle } = items[i];
         const name = file?.name ?? handle?.name ?? "動画";
-        const basePct = Math.round((count / target) * 100);
+        const basePct = Math.round((progressProcessed / Math.max(1, progressTotal)) * 100);
         setExtractProgress({
           pct: Math.max(2, basePct),
-          msg: `[${count + 1}/${target}] ${name} を読み込み・重複確認中…`,
-          processed: count,
-          total: target,
+          msg: checkingOnly
+            ? `確認中 (${i + 1}/${items.length}本 · 取り込み済み ${alreadyDone}本スキップ) ${name}`
+            : `[${count + 1}/${target}] ${name} を読み込み・重複確認中…`,
+          processed: progressProcessed,
+          total: progressTotal,
           mode: "normal",
           foundVoices: babiesFound + familyFound,
         });
         try {
           const fpStart = performance.now();
-          const prepared = await (next ?? prepareImport(items[i]));
+          const prepared = await (next ?? prepareImport(items[i], knownSizes));
           perfTotals.fingerprintMs += performance.now() - fpStart;
           next = undefined;
           if (prepared.kind === "ignore") continue;
@@ -733,7 +749,7 @@ export default function App() {
             }
             continue;
           }
-          if (i + 1 < items.length && succeeded + 1 < target) next = prepareImport(items[i + 1]);
+          if (i + 1 < items.length && succeeded + 1 < target) next = prepareImport(items[i + 1], knownSizes);
           const { video, clips: extractedClips, breakdown } = await extractBabyVoicesFromVideo(
             f,
             (msg) => {
@@ -772,6 +788,7 @@ export default function App() {
           setVideos((prev) => [...prev, video]);
           setClips((prev) => [...prev, ...newClips]);
           knownSources.set(fingerprint, video);
+          knownSizes.add(f.size);
           // 取り込み後に裏で1回だけスマホ用動画断片を永続保存（取り込み中・曲作成中は一時停止）
           if (isMobile && newClips.length > 0 && video.objectUrl) {
             backgroundBatch[i] = { kind: "trim", videoUrl: video.objectUrl, sourceFile: video.file, clips: newClips, quality: mvQuality };
@@ -804,7 +821,13 @@ export default function App() {
         } finally {
           // Include skips, reconnects and failures. Successful imports publish
           // their completion earlier so a pause for composition keeps the count.
-          setExtractProgress((prev) => prev ? { ...prev, processed: recent ? succeeded : i + 1 } : prev);
+          const checkedCount = i + 1;
+          const onlySkippedSoFar = Boolean(recent && succeeded === 0 && (skipped + reconnected) > 0);
+          setExtractProgress((prev) => prev ? {
+            ...prev,
+            processed: onlySkippedSoFar ? checkedCount : (recent ? succeeded : checkedCount),
+            total: onlySkippedSoFar ? items.length : target,
+          } : prev);
         }
         // バックグラウンド処理中もUI操作を滑らかに保つため1フレーム譲る
         await new Promise((r) => setTimeout(r, 0));
@@ -814,9 +837,11 @@ export default function App() {
         const left = i < items.length ? items.slice(i) : [];
         remainingRecentItemsRef.current = left;
         setRemainingRecentCount(left.length);
+        setAllFolderVideosImported(left.length === 0 && failed === 0 && (succeeded + skipped + reconnected) > 0);
       } else {
         remainingRecentItemsRef.current = [];
         setRemainingRecentCount(0);
+        if (failed === 0 && (succeeded + skipped + reconnected) > 0) setAllFolderVideosImported(true);
       }
       if (firstImport && !autoMoved && !autoComposedRef.current && babiesFound > 0) await createFirst();
       if (!succeeded && !reconnected && !skipped && !failed) {
@@ -837,9 +862,16 @@ export default function App() {
         familyFound && `家族の声 ${familyFound}件`, reconnected && `${reconnected}本を再接続`,
         skipped && `${skipped}本は取り込み済み`, failed && `${failed}本は読み込み失敗`
       ].filter(Boolean).join(" · ");
+      const allAlreadyImported = !succeeded && !failed && (skipped + reconnected) > 0;
+      const doneProcessed = allAlreadyImported ? (skipped + reconnected) : (recent ? succeeded : items.length);
+      const doneTotal = allAlreadyImported ? (skipped + reconnected) : (recent ? Math.max(succeeded, 1) : target);
       setExtractProgress({
-        pct: 100, msg: "取り込み処理が終了しました。", processed: recent ? succeeded : items.length, total: recent ? succeeded : target,
-        mode: "normal", foundVoices: babiesFound + familyFound,
+        pct: 100,
+        msg: allAlreadyImported ? "すべての動画は取り込み済みでした。" : "取り込み処理が終了しました。",
+        processed: doneProcessed,
+        total: doneTotal,
+        mode: "normal",
+        foundVoices: babiesFound + familyFound,
       });
       setMetrics((prev) => ({
         ...prev,
@@ -855,7 +887,11 @@ export default function App() {
         : "";
       // A later background import completion must not overwrite the result of
       // the first MV (or reselect the composer and shift its player).
-      if (!firstImport || !autoMoved) setInfo(recent && !succeeded && !failed && !reconnected ? "新しい動画はありません。取り込み済みの動画はスキップしました。" : details + (perfSummary ? " " + perfSummary : ""));
+      if (!firstImport || !autoMoved) {
+        setInfo(allAlreadyImported
+          ? `新しい動画はありません（全${skipped + reconnected}本は取り込み済みです）。`
+          : details + (perfSummary ? " " + perfSummary : ""));
+      }
     } finally {
       resumeQueue();
       releaseExtractPause();
@@ -870,8 +906,10 @@ export default function App() {
   };
 
   async function bindSource(v: SourceVideo, file: File, fingerprint: string, handle?: FileSystemFileHandle) {
-    const next = { ...v, file, fingerprint, handle, objectUrl: "" };
-    await saveVideoAndClips(next, []);
+    const nextHandle = handle ?? v.handle;
+    const needsPersist = v.fingerprint !== fingerprint || (Boolean(handle) && handle !== v.handle);
+    const next = { ...v, file, fingerprint, handle: nextHandle, objectUrl: "" };
+    if (needsPersist) await saveVideoAndClips(next, []);
     next.objectUrl = URL.createObjectURL(file);
     setVideos((prev) => prev.map((source) => source.id === v.id ? next : source));
     return next;
@@ -918,6 +956,9 @@ export default function App() {
     composingRef.current = true;
     setComposing(true);
     setComposeStatus({ pct: 5, msg: "作曲中…" });
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
     let jobProgress = 5;
     const updateComposeProgress = (pct: number, msg: string) => {
       jobProgress = Math.max(jobProgress, pct);
@@ -1145,6 +1186,129 @@ export default function App() {
   };
 
   const [sharingMv, setSharingMv] = useState(false);
+  const [saveMenuOpen, setSaveMenuOpen] = useState(false);
+  const [usedVoicesOpen, setUsedVoicesOpen] = useState(false);
+  const [playedUsedVoiceIds, setPlayedUsedVoiceIds] = useState<string[]>([]);
+  const [usedVoiceVideo, setUsedVoiceVideo] = useState<{
+    clipId: string;
+    url: string;
+    startSec: number;
+    revoke: boolean;
+    ready: boolean;
+  } | null>(null);
+  const usedVoiceVideoRef = useRef<HTMLVideoElement | null>(null);
+  const usedVoiceSyncTimerRef = useRef<number | null>(null);
+  const clearUsedVoiceSyncTimer = () => {
+    if (usedVoiceSyncTimerRef.current !== null) {
+      window.clearTimeout(usedVoiceSyncTimerRef.current);
+      usedVoiceSyncTimerRef.current = null;
+    }
+  };
+  const clearUsedVoiceVideo = () => {
+    clearUsedVoiceSyncTimer();
+    setUsedVoiceVideo((prev) => {
+      if (prev?.revoke) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  };
+  const closeUsedVoices = () => {
+    setUsedVoicesOpen(false);
+    setPlayedUsedVoiceIds([]);
+    previewAudioRef.current?.pause();
+    setPreviewingId(null);
+    clearUsedVoiceVideo();
+  };
+  const startUsedVoicePlayback = (clipId: string, videoEl?: HTMLVideoElement | null) => {
+    clearUsedVoiceSyncTimer();
+    setUsedVoiceVideo((prev) => (prev && prev.clipId === clipId ? { ...prev, ready: true } : prev));
+    if (videoEl) {
+      videoEl.play().catch(() => {});
+    }
+    const audio = previewAudioRef.current;
+    if (audio && audio.paused) {
+      audio.currentTime = 0;
+      audio.play().catch(() => {});
+    }
+  };
+  const toggleUsedVoicePreview = async (clip: VoiceClip) => {
+    setPlayedUsedVoiceIds((prev) => (prev.includes(clip.id) ? prev : [...prev, clip.id]));
+    if (previewingId === clip.id) {
+      clearUsedVoiceSyncTimer();
+      previewAudioRef.current?.pause();
+      usedVoiceVideoRef.current?.pause();
+      setPreviewingId(null);
+      return;
+    }
+    clearUsedVoiceSyncTimer();
+    if (!previewAudioRef.current) previewAudioRef.current = new Audio();
+    previewAudioRef.current.pause();
+    previewAudioRef.current.src = clip.wavUrl;
+    previewAudioRef.current.currentTime = 0;
+    previewAudioRef.current.onended = () => {
+      usedVoiceVideoRef.current?.pause();
+      setPreviewingId(null);
+    };
+    setPreviewingId(clip.id);
+
+    // すでに同じクリップの映像が開いている場合は即座に頭出しして同時再生
+    if (usedVoiceVideo?.clipId === clip.id && usedVoiceVideoRef.current) {
+      const el = usedVoiceVideoRef.current;
+      const dur = Number.isFinite(el.duration) && el.duration > 0.1 ? el.duration : 10;
+      const target = Math.max(0, Math.min(dur - 0.08, usedVoiceVideo.startSec));
+      if (Math.abs(el.currentTime - target) < 0.05 && el.readyState >= 2) {
+        startUsedVoicePlayback(clip.id, el);
+      } else {
+        const onSeeked = () => {
+          el.removeEventListener("seeked", onSeeked);
+          startUsedVoicePlayback(clip.id, el);
+        };
+        el.addEventListener("seeked", onSeeked, { once: true });
+        el.currentTime = target;
+        usedVoiceSyncTimerRef.current = window.setTimeout(() => {
+          el.removeEventListener("seeked", onSeeked);
+          startUsedVoicePlayback(clip.id, el);
+        }, 1000);
+      }
+      return;
+    }
+
+    clearUsedVoiceVideo();
+    let videoInfo: { url: string; startSec: number; revoke: boolean } | null = null;
+    if (clip.clipVideoUrl) {
+      const startSec = Math.max(0, clip.startSec - (clip.clipVideoOffsetSec ?? clip.startSec));
+      videoInfo = { url: clip.clipVideoUrl, startSec, revoke: false };
+    } else {
+      const source = videos.find((v) => v.id === clip.videoId);
+      if (source?.objectUrl) {
+        videoInfo = { url: source.objectUrl, startSec: clip.startSec, revoke: false };
+      } else if (source) {
+        try {
+          await ensureVideoAccess();
+          const opened = await openSourceForUse(source);
+          if (opened.objectUrl) {
+            videoInfo = { url: opened.objectUrl, startSec: clip.startSec, revoke: opened !== source };
+          }
+        } catch {
+          // 映像が未接続でも音声試聴にフォールバック
+        }
+      }
+    }
+
+    if (videoInfo) {
+      setUsedVoiceVideo({ clipId: clip.id, ...videoInfo, ready: false });
+      // 万が一シークイベントが発火しない場合でも1.2秒後には確実に再生開始する
+      usedVoiceSyncTimerRef.current = window.setTimeout(() => {
+        startUsedVoicePlayback(clip.id, usedVoiceVideoRef.current);
+      }, 1200);
+    } else {
+      previewAudioRef.current.play().catch(() => {});
+    }
+  };
+  useEffect(() => {
+    setSaveMenuOpen(false);
+    setUsedVoicesOpen(false);
+    clearUsedVoiceVideo();
+  }, [featured?.id, tab]);
   const canShareVideo = typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof navigator.canShare === "function";
   const handleShareMv = async (song: ComposedSong) => {
     if (!song.mp4Url || sharingMv) return;
@@ -1156,7 +1320,7 @@ export default function App() {
       const safeName = (song.title || song.id).replace(/[\\/:*?"<>|]/g, "_").slice(0, 60);
       const file = new File([blob], `${safeName}.${ext}`, { type: mime });
       if (!navigator.canShare?.({ files: [file] })) {
-        setInfo("このブラウザは動画の直接共有に対応していないため、「MVを保存」から保存して共有してください。");
+        setInfo("このブラウザは動画の直接共有に対応していないため、「保存する」から動画を保存して共有してください。");
         return;
       }
       await navigator.share({
@@ -1166,7 +1330,7 @@ export default function App() {
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      setInfo("共有を開けませんでした。「MVを保存」から保存して送信してください。");
+      setInfo("共有を開けませんでした。「保存する」から動画を保存して送信してください。");
     } finally {
       setSharingMv(false);
     }
@@ -1174,7 +1338,7 @@ export default function App() {
 
   const deleteSong = (id: string) => {
     if (!window.confirm("この曲とMVをアルバムから削除しますか？")) return;
-    if (songs.length === 1) setTab("ingest");
+    if (songs.length === 1) setTab(babyApprovedCount > 0 ? "compose" : "ingest");
     setSongs((prev) => prev.filter((s) => s.id !== id));
     if (justCreatedSong?.id === id) setJustCreatedSong(null);
 
@@ -1191,6 +1355,7 @@ export default function App() {
     bgTrimQueueRef.current = [];
     remainingRecentItemsRef.current = [];
     setRemainingRecentCount(0);
+    setAllFolderVideosImported(false);
     setBgTrimProgress(null);
     try {
       // Let an already-started fragment write settle before clearing the store.
@@ -1266,9 +1431,23 @@ export default function App() {
   }, [stage, pauseState]);
   useEffect(() => { if (!stage) setElapsed(0); }, [stage]);
   useEffect(() => {
+    if (!saveMenuOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = document.querySelector<HTMLDialogElement>(".studio dialog.save-dialog");
+    dialog?.showModal();
+    return () => { dialog?.close(); previous?.focus(); };
+  }, [saveMenuOpen]);
+  useEffect(() => {
+    if (!usedVoicesOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = document.querySelector<HTMLDialogElement>(".studio dialog.voices-dialog");
+    dialog?.showModal();
+    return () => { dialog?.close(); previous?.focus(); };
+  }, [usedVoicesOpen]);
+  useEffect(() => {
     if (!settingsOpen) return;
     const previous = document.activeElement as HTMLElement | null;
-    const dialog = document.querySelector<HTMLDialogElement>(".studio dialog");
+    const dialog = document.querySelector<HTMLDialogElement>(".studio dialog.settings-dialog");
     dialog?.showModal();
     return () => { dialog?.close(); previous?.focus(); };
   }, [settingsOpen]);
@@ -1297,6 +1476,19 @@ export default function App() {
       <strong>{pauseState === "paused" ? "一時停止中" : pauseState === "pending" ? "この動画の後に停止します" : stage || "次の処理を準備中"}</strong>
       <time>{Math.floor(elapsed / 60)}分{String(elapsed % 60).padStart(2,"0")}秒 経過</time>
     </div>
+    {(composing || pendingAutoCompose) && !showFirstMvProgress && (
+      <>
+        <div className="importing-bar-track" data-testid="compose-progress" role="progressbar"
+          aria-label="作曲とMVの書き出し" aria-valuemin={0} aria-valuemax={100}
+          aria-valuenow={composeStatus?.pct ?? 5} aria-valuetext={composeStatus?.msg ?? "作曲の準備中…"}>
+          <div className="importing-bar-fill" style={{ width: `${composeStatus?.pct ?? 5}%` }} />
+        </div>
+        <div className="session-head">
+          <span>{composeStatus?.msg ?? "作曲の準備中…"}</span>
+          <strong>{composeStatus?.pct ?? 5}%</strong>
+        </div>
+      </>
+    )}
     {extracting && !showFirstMvProgress && !composing && !pendingAutoCompose && extractProgress &&
       <div className="importing-bar-track" data-testid="video-import-progress" role="progressbar"
         aria-label={importPhaseLabel} aria-valuemin={0} aria-valuemax={100}
@@ -1344,16 +1536,26 @@ export default function App() {
     ) : (
       <button className="btn btn-primary latest" disabled={busy} data-testid="recent-videos"
         onClick={()=>void handlePickFolder(savedDirHandle ?? undefined,limit)}>
-        <History size={21}/>最新{limit}本を取り込む
+        <History size={21}/>{allFolderVideosImported
+          ? `新しい動画を確認する（最大${limit}本）`
+          : videos.length > 0
+            ? `新しい動画を取り込む（最大${limit}本）`
+            : `最新${limit}本を取り込む`}
       </button>
     ))}
     {canFolder && <span className="hint">{remainingRecentCount > 0
       ? `同じフォルダの残り ${remainingRecentCount}本 から続けて取り込みます（再選択不要）`
-      : savedDirHandle
-        ? `「${savedDirHandle.name}」から取り込み済みを除いて追加`
-        : isAndroid
-          ? `初回はカメラのフォルダ（Android: DCIM → Camera）を選択。※「多数のファイルをアップロード」と出ても外部送信ゼロ・端末内で最新${limit}本だけ読み込みます`
-          : "初回は動画の入ったフォルダを選択（写真・Googleドライブ・iCloudなど）"}</span>}
+      : allFolderVideosImported
+        ? `このフォルダの動画はすべて取り込み済みです（保存済み ${videos.length}本）。新しく撮影した動画があるときに確認できます`
+        : savedDirHandle
+          ? `「${savedDirHandle.name}」から取り込み済みを除いて追加`
+          : videos.length > 0
+            ? isAndroid
+              ? `取り込み済み ${videos.length}本は自動でスキップします。新しい動画を追加するときにフォルダ（DCIM → Camera）を選択してください`
+              : `取り込み済み ${videos.length}本は自動でスキップします。新しい動画を追加したいときにフォルダを選択してください`
+            : isAndroid
+              ? `初回はカメラのフォルダ（Android: DCIM → Camera）を選択。※「多数のファイルをアップロード」と出ても外部送信ゼロ・端末内で最新${limit}本だけ読み込みます`
+              : "初回は動画の入ったフォルダを選択（写真・Googleドライブ・iCloudなど）"}</span>}
     <div className="choice-row">
       {canFolder && <button className="btn" data-testid="first-mv-select-folder" disabled={busy} onClick={()=>void handlePickFolder()}><FolderOpen size={19}/>フォルダから選ぶ</button>}
       <button className="btn" data-testid="first-mv-select-videos" disabled={busy} onClick={()=>void handlePickFiles()}><Video size={19}/>{emptyResult ? "子どもの動画を追加する" : failedImport ? "動画を選び直す" : "動画を選ぶ"}</button>
@@ -1436,20 +1638,210 @@ export default function App() {
       <div className="caption">
         <span className="eyebrow">{featured.mode === "baby_rap" ? "キッズラップ" : "童謡"}　·　{Math.round(featured.durationSec)}秒</span>
         <h1>{featured.title}</h1>
-        <p className="subtle">{featured.createdAt ? new Date(featured.createdAt).toLocaleDateString("ja-JP") : "作成した曲"}　·　声 {(featured.usedClipIds ?? []).length}件</p>
+        <div className="subtle caption-meta">
+          <span>{featured.createdAt ? new Date(featured.createdAt).toLocaleDateString("ja-JP") : "作成した曲"}</span>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            className="voice-count-btn"
+            onClick={() => setUsedVoicesOpen(true)}
+          >
+            <Mic2 size={14}/>声 {(featured.usedClipIds ?? []).length}件を確認
+          </button>
+        </div>
         <div className="save-actions">
           {featured.mp4Url && canShareVideo && (
-            <button type="button" className="btn btn-primary" disabled={sharingMv} onClick={() => void handleShareMv(featured)}>
-              <Share2 size={18}/>{sharingMv ? "準備中…" : "家族に送る"}
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={sharingMv}
+              onClick={() => { setSaveMenuOpen(false); void handleShareMv(featured); }}
+            >
+              <Share2 size={18}/>{sharingMv ? "準備中…" : "シェアする"}
             </button>
           )}
-          {featured.mp4Url && (
-            <a className={canShareVideo ? "btn" : "btn btn-primary"} download={featured.id+"."+(featured.mvFileExtension??"mp4")} href={featured.mp4Url}>
-              <Download size={18}/>MVを保存
+          {featured.mp4Url ? (
+            <button
+              type="button"
+              className={canShareVideo ? "btn" : "btn btn-primary"}
+              aria-expanded={saveMenuOpen}
+              onClick={() => setSaveMenuOpen((prev) => !prev)}
+            >
+              <Download size={18}/>保存する
+            </button>
+          ) : (
+            <a className="btn btn-primary" download={featured.id + ".wav"} href={featured.wavUrl}>
+              <Download size={18}/>保存する
             </a>
           )}
-          <a className="btn" download={featured.id+".wav"} href={featured.wavUrl}><Download size={17}/>音声を保存</a>
         </div>
+        {saveMenuOpen && featured.mp4Url && (
+          <dialog
+            className="modal-backdrop save-dialog"
+            onCancel={() => setSaveMenuOpen(false)}
+            onClick={() => setSaveMenuOpen(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="保存形式を選ぶ"
+          >
+            <div className="modal-card save-modal-card" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-head">
+                <h2 className="panel-title">保存形式を選ぶ</h2>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "5px 8px" }}
+                  onClick={() => setSaveMenuOpen(false)}
+                  aria-label="閉じる"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+              <p className="subtle" style={{ marginBottom: 14 }}>
+                動画（MV）か音声のどちらで保存するか選んでください。
+              </p>
+              <div className="save-modal-actions">
+                <a
+                  className="btn btn-primary"
+                  download={featured.id + "." + (featured.mvFileExtension ?? "mp4")}
+                  href={featured.mp4Url}
+                  onClick={() => setSaveMenuOpen(false)}
+                >
+                  <Video size={18}/>動画を保存（{(featured.mvFileExtension ?? "mp4").toUpperCase()}）
+                </a>
+                <a
+                  className="btn"
+                  download={featured.id + ".wav"}
+                  href={featured.wavUrl}
+                  onClick={() => setSaveMenuOpen(false)}
+                >
+                  <Music2 size={18}/>音声を保存（WAV）
+                </a>
+              </div>
+            </div>
+          </dialog>
+        )}
+        {usedVoicesOpen && (() => {
+          const ids = Array.from(new Set(
+            featured.usedClipIds?.length
+              ? featured.usedClipIds
+              : (featured.timeline ?? []).map((e) => e.clipId)
+          ));
+          const clipMap = new Map(clips.map((c) => [c.id, c]));
+          const usedClips = ids.map((id) => clipMap.get(id)).filter((c): c is VoiceClip => Boolean(c));
+          return (
+            <dialog
+              className="modal-backdrop voices-dialog"
+              onCancel={closeUsedVoices}
+              onClick={closeUsedVoices}
+              role="dialog"
+              aria-modal="true"
+              aria-label="この曲で使った声"
+            >
+              <div className="modal-card used-voices-card" onClick={(e) => e.stopPropagation()}>
+                <div className="modal-head">
+                  <h2 className="panel-title">この曲で使った声（{usedClips.length}件）</h2>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "5px 8px" }}
+                    onClick={closeUsedVoices}
+                    aria-label="閉じる"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+                <p className="subtle" style={{ marginBottom: 12 }}>
+                  再生すると映像と声を確認できます。「使わない」にすると、次に曲をつくるときから除外されます。
+                </p>
+                {usedClips.length === 0 ? (
+                  <p className="subtle">この曲の声データは現在ブラウザ内に残っていません。</p>
+                ) : (
+                  <ul className="used-voices-list">
+                    {usedClips.map((c) => {
+                      const playing = previewingId === c.id;
+                      const rejected = c.status === "rejected";
+                      const confirmedPlayback = playedUsedVoiceIds.includes(c.id);
+                      const activeVideo = usedVoiceVideo?.clipId === c.id ? usedVoiceVideo : null;
+                      return (
+                        <li key={c.id} className={rejected ? "used-voice-item rejected" : "used-voice-item"}>
+                          <div className="used-voice-row">
+                            <button
+                              type="button"
+                              className={`mini-play used-voice-play ${playing ? "playing" : ""}`}
+                              onClick={() => void toggleUsedVoicePreview(c)}
+                              aria-label={playing ? "試聴を停止" : "映像と声を再生"}
+                            >
+                              {playing ? <Square size={16} /> : <Play size={18} />}
+                            </button>
+                            <div className="used-voice-info">
+                              <strong>{c.videoName}</strong>
+                              <small>
+                                {c.startSec.toFixed(1)}秒〜 · {c.durationSec.toFixed(1)}秒 · {CAT_LABELS[c.category]}
+                                {rejected ? " · 次回から除外" : ""}
+                              </small>
+                            </div>
+                            {rejected ? (
+                              <button
+                                type="button"
+                                className="btn btn-ok used-voice-toggle"
+                                onClick={() => toggleClipStatus(c.id)}
+                              >
+                                <ThumbsUp size={13} />戻す
+                              </button>
+                            ) : confirmedPlayback ? (
+                              <button
+                                type="button"
+                                className="btn btn-no used-voice-toggle"
+                                onClick={() => toggleClipStatus(c.id)}
+                              >
+                                <ThumbsDown size={13} />使わない
+                              </button>
+                            ) : null}
+                          </div>
+                          {activeVideo && (
+                            <div className="used-voice-preview">
+                              {!activeVideo.ready && <span className="used-voice-loading">映像を準備中…</span>}
+                              <video
+                                key={activeVideo.url + ":" + activeVideo.startSec}
+                                ref={usedVoiceVideoRef}
+                                className={activeVideo.ready ? "used-voice-video ready" : "used-voice-video"}
+                                src={activeVideo.url}
+                                muted
+                                playsInline
+                                preload="auto"
+                                onLoadedMetadata={(e) => {
+                                  const el = e.currentTarget;
+                                  const dur = Number.isFinite(el.duration) && el.duration > 0.1 ? el.duration : 10;
+                                  const target = Math.max(0, Math.min(dur - 0.08, activeVideo.startSec));
+                                  if (target <= 0.02) {
+                                    if (el.readyState >= 2) startUsedVoicePlayback(c.id, el);
+                                  } else {
+                                    el.currentTime = target;
+                                  }
+                                }}
+                                onSeeked={(e) => {
+                                  if (previewingId === c.id && !activeVideo.ready) {
+                                    startUsedVoicePlayback(c.id, e.currentTarget);
+                                  }
+                                }}
+                                onLoadedData={(e) => {
+                                  if (previewingId === c.id && !activeVideo.ready && activeVideo.startSec <= 0.02) {
+                                    startUsedVoicePlayback(c.id, e.currentTarget);
+                                  }
+                                }}
+                              />
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </dialog>
+          );
+        })()}
         <button className="btn again" onClick={()=>switchTab("compose")}><Plus size={18}/>もう1曲つくる</button>
         <details><summary>作品の詳細</summary>
           <p className="subtle">
@@ -1462,13 +1854,13 @@ export default function App() {
             {featured.createdAt ? `　·　${new Date(featured.createdAt).toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}` : ""}
           </p>
           {exportStats?.songId === featured.id && <p className="subtle" data-testid="export-stats">{exportStats.label}</p>}
-          <button className="text-link delete" onClick={()=>deleteSong(featured.id)}>この作品を削除</button>
+          <button type="button" className="text-link delete" onClick={()=>deleteSong(featured.id)}>この作品を削除</button>
         </details>
       </div>
     </section>}
     {tab === "album" && !featured && <div className="panel"><h2>最初の1曲を作りましょう</h2><button className="btn btn-primary" onClick={()=>switchTab("ingest")}>動画を取り込む</button></div>}
     {info && <div className="alert-banner alert-info"><span>{info}</span><button aria-label="お知らせを閉じる" onClick={()=>setInfo(null)}><X size={16}/></button></div>}
-    {!(tab==="ingest" && showFirstMvProgress) && waitPanel}
+    {!(tab==="ingest" && showFirstMvProgress) && !(tab==="compose" && (composing || pendingAutoCompose) && !showFirstMvProgress) && waitPanel}
     {!extracting && !composing && !firstMvPending && extractProgress?.pct === 100 && fileCountLabel &&
       <div className="session" role="progressbar" aria-label={importPhaseLabel} aria-valuemin={0} aria-valuemax={100}
           aria-valuetext={fileCountLabel} aria-valuenow={100}>
@@ -1537,6 +1929,13 @@ export default function App() {
     </section>}
     {tab==="ingest" && !firstMvPending && !extracting && <section className="panel add-videos">
       <h2>動画を追加</h2><p className="subtle">取り込み済みの動画は自動でスキップします。</p>
+      {songs.length === 0 && babyApprovedCount > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <button className="btn btn-primary" onClick={() => switchTab("compose")}>
+            <Music2 size={18} /> 取り込み済みの声（{babyApprovedCount}件）から曲をつくる
+          </button>
+        </div>
+      )}
       {actions}{quality}
     </section>}
             <input type="file" hidden multiple ref={storageInputRef} onChange={e => {
@@ -1595,7 +1994,41 @@ export default function App() {
       </details>
     </>}
       {/* TAB 2: 曲をつくる */}
-      {tab === "compose" && (
+      {tab === "compose" && (composing || pendingAutoCompose) && !showFirstMvProgress && (() => {
+        const composePct = composeStatus?.pct ?? 5;
+        const composeStep = composePct < 15 ? 0 : composePct < 22 ? 1 : 2;
+        const steps = ["作曲", "素材準備", "MV書き出し"];
+        return (
+          <section className="panel compose-stage" aria-live="polite">
+            <div className="sleeve spinning compose-sleeve" aria-hidden="true"><i/><img src="/album-cover.svg" alt=""/></div>
+            <div className="compose-stage-top">
+              <span className="eyebrow">{composeMode === "baby_rap" ? "キッズラップ" : "童謡"}を作成中</span>
+              <time className="compose-elapsed">{Math.floor(elapsed / 60)}分{String(elapsed % 60).padStart(2, "0")}秒 経過</time>
+            </div>
+            <h2 className="compose-stage-title">思い出MVをつくっています</h2>
+            <div className="importing-bar-track compose-bar" data-testid="compose-progress" role="progressbar"
+              aria-label="作曲とMVの書き出し" aria-valuemin={0} aria-valuemax={100}
+              aria-valuenow={composePct} aria-valuetext={composeStatus?.msg ?? "作曲の準備中…"}>
+              <div className="importing-bar-fill" style={{ width: `${composePct}%` }} />
+            </div>
+            <div className="compose-stage-meta">
+              <span>{composeStatus?.msg ?? "作曲の準備中…"}</span>
+              <strong>{composePct}%</strong>
+            </div>
+            <ol className="compose-steps" aria-label="作成の進み具合">
+              {steps.map((label, idx) => (
+                <li key={label} className={idx < composeStep ? "done" : idx === composeStep ? "active" : ""}>
+                  {idx + 1}. {label}
+                </li>
+              ))}
+            </ol>
+            <p className="subtle compose-stage-note">
+              完成までこの画面を開いたままにしてください。<br/>ページを閉じたり、再読み込みしたりしないでください。
+            </p>
+          </section>
+        );
+      })()}
+      {tab === "compose" && !composing && !pendingAutoCompose && (
         <>
           <section className="panel">
             <span className="eyebrow">曲をつくる</span>
@@ -1974,7 +2407,7 @@ export default function App() {
       {/* 設定モーダル（全データ消去などの危険操作を隔離） */}
       {settingsOpen && (
         <dialog onCancel={()=>setSettingsOpen(false)}
-          className="modal-backdrop"
+          className="modal-backdrop settings-dialog"
           onClick={() => setSettingsOpen(false)}
           role="dialog"
           aria-modal="true"

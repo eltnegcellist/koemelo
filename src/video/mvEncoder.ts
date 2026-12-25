@@ -100,6 +100,19 @@ function switchVideoSource(v: HTMLVideoElement, url: string): Promise<void> {
   });
 }
 
+/**
+ * 短い動画や動画末尾付近の声で末尾を超えても最後の1フレームでフリーズしないよう、
+ * 動画の有効範囲内を前方向ループさせて滑らかに動かし続ける（fastMp4の単調増加デコードも維持）。
+ */
+function wrapForwardTime(sec: number, durationSec: number | undefined, anchorStart = 0): number {
+  const dur = Number.isFinite(durationSec) && (durationSec ?? 0) > 0.25 ? durationSec! : 10;
+  const maxSec = Math.max(0.12, dur - 0.12);
+  if (sec <= maxSec) return Math.max(0, sec);
+  const loopStart = Math.max(0, Math.min(anchorStart, maxSec - Math.min(maxSec, 1.2)));
+  const span = Math.max(0.12, maxSec - loopStart);
+  return loopStart + ((sec - loopStart) % span);
+}
+
 function seekVideo(v: HTMLVideoElement, sec: number, timeoutMs = 450): Promise<void> {
   const dur = Number.isFinite(v.duration) && v.duration > 0.2 ? v.duration : 10;
   const clamped = Math.max(0, Math.min(dur - 0.08, sec));
@@ -354,11 +367,12 @@ async function buildMvWithMediaRecorder(
     let targetSec: number;
     if (shownEv) {
       sv = videoById.get(shownEv.videoId) || videos[0];
-      targetSec = shownEv.sourceStartSec + Math.max(0, t - shownEv.tSec);
+      targetSec = wrapForwardTime(shownEv.sourceStartSec + Math.max(0, t - shownEv.tSec), sv.durationSec, shownEv.sourceStartSec);
     } else {
       const cutIdx = Math.floor(t / 2.5);
       sv = videos[cutIdx % videos.length];
-      targetSec = (cutIdx * 1.1) % Math.max(0.5, (sv.durationSec || 4) - 1.0) + (t % 2.5);
+      const base = (cutIdx * 1.1) % Math.max(0.5, (sv.durationSec || 4) - 1.0);
+      targetSec = wrapForwardTime(base + (t % 2.5), sv.durationSec, 0);
     }
 
     if (sv.id !== currentVideoId && sv.objectUrl) {
@@ -679,18 +693,15 @@ export async function buildMvInBrowser(
     let useBgEl = false;
     if (shownEv) {
       sv = videoById.get(shownEv.videoId) || videos[0];
-      if (!mainEv && shownEv.kind === "otomat_hit") {
-        // 音MADの休符（刻みと刻みの隙間）は映像をピタッと止めて「人間ドラムパッド」感を強調！
-        targetSec = shownEv.sourceStartSec + Math.min(0.14, shownEv.durSec);
-      } else {
-        const anchorSec = shownEv === heldSungEv ? heldSungStart : shownEv.tSec;
-        targetSec = shownEv.sourceStartSec + Math.max(0, t - anchorSec);
-      }
+      const anchorSec = shownEv === heldSungEv ? heldSungStart : shownEv.tSec;
+      const rawTarget = shownEv.sourceStartSec + Math.max(0, t - anchorSec);
+      targetSec = wrapForwardTime(rawTarget, sv.durationSec, shownEv.sourceStartSec);
       if (sv.dateLabel && sv.dateLabel > maxChronoDate) maxChronoDate = sv.dateLabel;
     } else if (lastVoiceEv && t >= lastVoiceEv.tSec) {
-      // 曲のラスト: 最後の長い声の余韻（フェードアウト終了）まで同じ映像をキープして自然にしめる！
+      // 曲のラスト: 最後の長い声の余韻（フェードアウト終了）まで同じ映像を動き続けさせて自然にしめる！
       sv = videoById.get(lastVoiceEv.videoId) || videos[0];
-      targetSec = lastVoiceEv.sourceStartSec + Math.max(0, t - lastVoiceEv.tSec);
+      const rawTarget = lastVoiceEv.sourceStartSec + Math.max(0, t - lastVoiceEv.tSec);
+      targetSec = wrapForwardTime(rawTarget, sv.durationSec, lastVoiceEv.sourceStartSec);
     } else {
       // 伴奏区間: 成長順なら「直前までに表示した日付以上〜次の声の日付以下」の範囲から単調に選び、絶対に日付が戻らないようにする！
       const nextEv = nonMelSorted.find((e) => e.tSec > t);
@@ -717,21 +728,21 @@ export async function buildMvInBrowser(
         const pool = others.length ? others : basePool;
         sv = pool[cutIdx % pool.length];
       }
-      const maxStart = Math.max(0.5, (sv.durationSec || 6) - 3.0);
-      const baseOffset = (cutIdx * 1.37) % maxStart;
-      targetSec = baseOffset + (t % 2.5);
+      const maxStart = Math.max(0.2, (sv.durationSec || 6) - 2.6);
+      const baseOffset = (sv.durationSec && sv.durationSec <= 2.8) ? 0 : (cutIdx * 1.37) % maxStart;
+      targetSec = wrapForwardTime(baseOffset + (t % 2.5), sv.durationSec, 0);
       useBgEl = true;
     }
     return {sv, targetSec, useBgEl, mainEv, shownEv};
   };
   const isOtomatSong = song.timeline.some(
-    (ev) => ev.kind === "otomat_hit" || ev.kind === "otomat_drop" || ev.kind === "otomat_scratch"
+    (ev) => ev.kind === "otomat_hit" || ev.kind === "otomat_phrase" || ev.kind === "otomat_drop" || ev.kind === "otomat_scratch"
   );
   const beatStyle = song.beatStyle || "otomat_beat";
   const otomatPadClips: string[] = [];
   if (isOtomatSong) {
     for (const ev of sortedTl) {
-      if ((ev.kind === "otomat_hit" || ev.kind === "otomat_scratch") && !otomatPadClips.includes(ev.clipId)) {
+      if ((ev.kind === "otomat_hit" || ev.kind === "otomat_phrase" || ev.kind === "otomat_scratch") && !otomatPadClips.includes(ev.clipId)) {
         otomatPadClips.push(ev.clipId);
       }
     }
@@ -803,7 +814,9 @@ export async function buildMvInBrowser(
     const isRapBounce = song.mode === "baby_rap";
     const mainElapsed = mainEv ? Math.max(0, t - mainEv.tSec) : 99;
     const isOtomatScratch = mainEv?.kind === "otomat_scratch";
+    const isOtomatPhrase = mainEv?.kind === "otomat_phrase";
     const isOtomatHit = mainEv?.kind === "otomat_hit" || isOtomatScratch;
+    const isOtomatActive = isOtomatHit || isOtomatPhrase;
     const isOtomatDrop = mainEv?.kind === "otomat_drop";
     const isOtomatIntro = mainEv?.kind === "otomat_intro" || shownEv?.kind === "otomat_intro";
     if (isOtomatSong && shownEv && !isOtomatScratch) {
@@ -1065,6 +1078,8 @@ export async function buildMvInBrowser(
       ? 1 + 0.18 * Math.exp(-mainElapsed * 9)
       : isOtomatScratch
       ? 1.12
+      : isOtomatPhrase
+      ? 1 + 0.08 * Math.exp(-mainElapsed * 10)
       : isOtomatHit
       ? 1 + 0.11 * Math.exp(-mainElapsed * 18) + build1Prog * 0.10
       : isRapBounce && mainEv
@@ -1083,8 +1098,8 @@ export async function buildMvInBrowser(
     }
     drawVideoCell(ctx, drawSrc, { x: 0, y: 0, w: SIZE, h: SIZE }, {
       dateLabel: sv.dateLabel,
-      highlight: isOtomatDrop || (isOtomatHit && mainElapsed < 0.09),
-      flipX: isRapBounce && shownEv && !isOtomatIntro ? (shownEv.hitIndex ?? 0) % 2 === 1 : false,
+      highlight: isOtomatDrop || (isOtomatActive && mainElapsed < 0.09),
+      flipX: isRapBounce && shownEv && !isOtomatIntro && !isOtomatPhrase && shownEv.kind !== "otomat_phrase" ? (shownEv.hitIndex ?? 0) % 2 === 1 : false,
       zoom,
       fastBg: mobile,
       crop: useCrop,
@@ -1327,8 +1342,8 @@ export async function buildMvInBrowser(
           }
           const act = activeBySlot.get(idx);
           const targetSec = act
-            ? act.sourceStartSec + Math.max(0, t - act.tSec)
-            : Math.max(0, slot.baseStart - 1.0 + ((t + idx * 0.41) % 2.4));
+            ? wrapForwardTime(act.sourceStartSec + Math.max(0, t - act.tSec), slot.video.durationSec, act.sourceStartSec)
+            : wrapForwardTime(Math.max(0, slot.baseStart - 1.0 + ((t + idx * 0.41) % 2.4)), slot.video.durationSec, 0);
           await seekVideo(vel, targetSec);
         })
       );

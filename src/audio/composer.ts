@@ -2412,6 +2412,27 @@ export async function composeBabyRapInBrowser(
       });
     };
 
+    // 「お・お・お・お・おぎゃーー！」の「おぎゃーー！」側：同じ声を途中で切らず4分〜2分音符でしっかり聞かせる長フレーズ
+    const pushOtomatPhrase = (
+      slotIdx: number,
+      beat: number,
+      maxB: number,
+      pan = 0,
+      pitchSemis = 0,
+      gain = 1.22,
+      fx?: { dubEcho?: boolean; echo?: boolean }
+    ) => {
+      const safeSemis = Math.max(0, Math.min(2, pitchSemis));
+      pushEv(slotIdx, beat, maxB, pan, gain, {
+        chop: false,
+        pitchSemis: safeSemis,
+        dubEcho: fx?.dubEcho,
+        echo: fx?.echo,
+        backingGain: 0.66,
+        kind: "otomat_phrase",
+      });
+    };
+
     const pushOtomatDrop = (slotIdx: number, beat: number, maxB: number, gain = 1.24) => {
       pushEv(slotIdx, beat, maxB, 0, gain, {
         echo: true,
@@ -2613,79 +2634,113 @@ export async function composeBabyRapInBrowser(
       }
     };
 
-    // パターン別・象徴的1小節声刻みグルーヴ（原音中心・さりげない抑揚）
-    const playBeatboxBar = (barIdx: number, liftSemis = 0, aSlot = leadA, bSlot = subA) => {
-      const bs = barIdx * 4;
-      const lift = Math.min(1, liftSemis);
-      const pattern: [number, number, number, number][] =
-        pat.id === "otomat_hyper"
-          ? [
-              // ハイスピード音ゲー風: 高速16分ピンポン掛け合い！
-              [0.0, aSlot, -0.38, 0],
-              [0.25, bSlot, 0.38, 1 + lift],
-              [0.5, aSlot, -0.38, 0],
-              [0.75, bSlot, 0.38, 2 + lift],
-              [1.25, aSlot, -0.38, 0],
-              [1.5, bSlot, 0.38, 1 + lift],
-              [2.0, aSlot, -0.38, 0],
-              [2.25, bSlot, 0.38, 2 + lift],
-              [2.5, aSlot, -0.38, 1 + lift],
-              [2.75, bSlot, 0.38, 2 + lift],
-              [3.0, aSlot, -0.40, 0],
-              [3.25, bSlot, 0.40, 2 + lift],
-              [3.5, aSlot, -0.40, 3 + lift],
-            ]
-          : pat.id === "otomat_hiphop"
-          ? [
-              // ズッシリ・ヒップホップ: タメの効いた首振りラップ刻み！
-              [0.0, aSlot, -0.34, 0],
-              [0.75, bSlot, 0.34, 1 + lift],
-              [1.0, aSlot, -0.34, 0],
-              [1.75, bSlot, 0.34, 2 + lift],
-              [2.25, aSlot, -0.34, 0],
-              [2.5, bSlot, 0.34, 1 + lift],
-              [3.0, aSlot, -0.36, 0],
-              [3.25, bSlot, 0.36, 2 + lift],
-              [3.5, aSlot, -0.36, 1 + lift],
-            ]
-          : pat.id === "otomat_matsuri"
-          ? [
-              // お祭り・手拍子ビート: 「ソレ！パパ・パン！」の掛け声リズム！
-              [0.0, aSlot, -0.36, 0],
-              [0.5, aSlot, -0.36, 1 + lift],
-              [1.0, bSlot, 0.36, 2 + lift],
-              [1.5, bSlot, 0.36, 2 + lift],
-              [2.0, aSlot, -0.36, 0],
-              [2.5, bSlot, 0.36, 1 + lift],
-              [2.75, aSlot, -0.36, 2 + lift],
-              [3.0, bSlot, 0.36, 3 + lift],
-              [3.5, aSlot, -0.36, 1 + lift],
-            ]
-          : [
-              // クラブ4つ打ち: 「ンッア・ンッンッア・ンッア・ンンッア♪」
-              [0.0, aSlot, -0.35, 0],
-              [0.5, bSlot, 0.35, 1 + lift],
-              [0.75, aSlot, -0.35, 0],
-              [1.25, aSlot, -0.35, 0],
-              [1.5, bSlot, 0.35, 1 + lift],
-              [2.0, aSlot, -0.35, 0],
-              [2.5, bSlot, 0.35, 2 + lift],
-              [2.75, aSlot, -0.35, 0],
-              [3.0, bSlot, 0.35, 1 + lift],
-              [3.25, aSlot, -0.35, 0],
-              [3.5, bSlot, 0.35, 2 + lift],
-            ];
-      for (const [b, sIdx, pan, semi] of pattern) {
-        // ヒップホップ時は小節末の2音(3.25 / 3.5拍)をDJ逆再生スクラッチ「キュッ・キュッ！」に加工！
-        const isScratch = pat.id === "otomat_hiphop" && (b === 3.25 || b === 3.5);
-        pushOtomatHit(sIdx, bs + b, pat.id === "otomat_hyper" ? 0.20 : 0.24, pan, semi, 1.16, {
-          reverse: isScratch,
-          dubEcho: pat.id === "otomat_hyper" && (b === 1.5 || b === 3.5),
-        });
+    // 1小節の声リズム（短16分チョップ＋長4分/2分フレーズ解放＋休符の「間」＋別音掛け合いを組み合わせた緩急パターン！）
+    type OtomatNote = {
+      b: number;
+      slot: number;
+      pan: number;
+      semi: number;
+      dur: number;
+      long?: boolean;
+      reverse?: boolean;
+      dubEcho?: boolean;
+    };
+    const emitNotes = (baseBeat: number, notes: OtomatNote[], hitGain = 1.16, phraseGain = 1.22) => {
+      for (const n of notes) {
+        if (n.long) {
+          pushOtomatPhrase(n.slot, baseBeat + n.b, n.dur, n.pan, n.semi, phraseGain, {
+            dubEcho: n.dubEcho,
+          });
+        } else {
+          pushOtomatHit(n.slot, baseBeat + n.b, n.dur, n.pan, n.semi, hitGain, {
+            reverse: n.reverse,
+            dubEcho: n.dubEcho,
+          });
+        }
       }
     };
 
-    // ドロップ用A: パターン別にまったく違うリズムの2小節フック（音程は0〜+4半音以内で原音キープ！）
+    const playBeatboxBar = (barIdx: number, liftSemis = 0, aSlot = leadA, bSlot = subA, variant?: number) => {
+      const bs = barIdx * 4;
+      const lift = Math.min(1, liftSemis);
+      const v = variant ?? (barIdx % 4);
+      const isHip = pat.id === "otomat_hiphop";
+      const isHyper = pat.id === "otomat_hyper";
+      const isMatsuri = pat.id === "otomat_matsuri";
+
+      let notes: OtomatNote[];
+      if (v === 0) {
+        // 型A「ダダダダ・おぎゃーー！」: 16分×4連打の直後に同じ声を4分〜2分で最後まで解放！
+        notes = isHip
+          ? [
+              { b: 0.0, slot: aSlot, pan: -0.32, semi: 0, dur: 0.22 },
+              { b: 0.25, slot: aSlot, pan: 0.28, semi: 0, dur: 0.22 },
+              { b: 0.5, slot: aSlot, pan: -0.32, semi: 1 + lift, dur: 0.22 },
+              { b: 0.75, slot: aSlot, pan: 0.28, semi: 0, dur: 0.22 },
+              { b: 1.0, slot: aSlot, pan: 0, semi: 0, dur: 1.45, long: true },
+              { b: 2.75, slot: bSlot, pan: 0.34, semi: 1 + lift, dur: 0.22 },
+              { b: 3.0, slot: bSlot, pan: 0, semi: 0, dur: 0.95, long: true },
+            ]
+          : isMatsuri
+          ? [
+              // お祭り: 「ソレ・ソレ！（短×2）＋わっしょーい！（長）」
+              { b: 0.0, slot: aSlot, pan: -0.34, semi: 0, dur: 0.22 },
+              { b: 0.25, slot: aSlot, pan: 0.34, semi: 1 + lift, dur: 0.22 },
+              { b: 0.5, slot: aSlot, pan: 0, semi: 0, dur: 1.25, long: true },
+              { b: 2.0, slot: bSlot, pan: 0.34, semi: 2 + lift, dur: 0.22 },
+              { b: 2.25, slot: bSlot, pan: -0.34, semi: 2 + lift, dur: 0.22 },
+              { b: 2.5, slot: bSlot, pan: 0.34, semi: 1 + lift, dur: 0.22 },
+              { b: 3.0, slot: aSlot, pan: 0, semi: 0, dur: 0.95, long: true },
+            ]
+          : [
+              { b: 0.0, slot: aSlot, pan: -0.36, semi: 0, dur: 0.20 },
+              { b: 0.25, slot: aSlot, pan: 0.36, semi: 0, dur: 0.20 },
+              { b: 0.5, slot: aSlot, pan: -0.36, semi: 1 + lift, dur: 0.20 },
+              { b: 0.75, slot: aSlot, pan: 0.36, semi: 2 + lift, dur: 0.20 },
+              { b: 1.0, slot: aSlot, pan: 0, semi: 0, dur: 1.35, long: true, dubEcho: isHyper },
+              { b: 2.5, slot: bSlot, pan: -0.34, semi: 1 + lift, dur: 0.20 },
+              { b: 2.75, slot: bSlot, pan: 0.34, semi: 2 + lift, dur: 0.20 },
+              { b: 3.0, slot: bSlot, pan: 0, semi: 0, dur: 0.95, long: true },
+            ];
+      } else if (v === 1) {
+        // 型D「ダッタタ・ダタタ・ダァー！」: 声自身が付点・16分・4分の緩急でリズムを歌う！
+        notes = [
+          { b: 0.0, slot: aSlot, pan: 0, semi: 0, dur: 0.70, long: true },
+          { b: 0.75, slot: aSlot, pan: -0.34, semi: 1 + lift, dur: 0.20 },
+          { b: 1.0, slot: bSlot, pan: 0.34, semi: 2 + lift, dur: 0.22 },
+          { b: 1.5, slot: aSlot, pan: -0.34, semi: 0, dur: 0.45, long: true },
+          { b: 2.0, slot: aSlot, pan: -0.36, semi: 1 + lift, dur: 0.20 },
+          { b: 2.25, slot: bSlot, pan: 0.36, semi: 2 + lift, dur: 0.20 },
+          { b: 2.5, slot: aSlot, pan: 0, semi: 0, dur: 1.35, long: true, dubEcho: isHyper },
+        ];
+      } else if (v === 2) {
+        // 型B「ダダダダ・（ッ休符）・おぎゃーー！」: 刻みの直後に一瞬の休符の「間」を置いてから解放！
+        notes = [
+          { b: 0.0, slot: aSlot, pan: -0.36, semi: 0, dur: 0.20 },
+          { b: 0.25, slot: aSlot, pan: 0.36, semi: 1 + lift, dur: 0.20 },
+          { b: 0.5, slot: aSlot, pan: -0.36, semi: 2 + lift, dur: 0.20 },
+          // 0.75〜1.5 は休符の「間」！
+          { b: 1.5, slot: aSlot, pan: 0, semi: 0, dur: 1.35, long: true },
+          { b: 3.0, slot: bSlot, pan: -0.34, semi: 1 + lift, dur: 0.20, reverse: isHip },
+          { b: 3.25, slot: bSlot, pan: 0.34, semi: 2 + lift, dur: 0.20, reverse: isHip },
+          { b: 3.5, slot: aSlot, pan: 0, semi: 0, dur: 0.48, long: true, dubEcho: isHyper },
+        ];
+      } else {
+        // 型C「ダダダダ・他の音・おぎゃーー！」: 主役を短く刻み→別の声を差し込み→主役を最後までドーンと解放！
+        notes = [
+          { b: 0.0, slot: aSlot, pan: -0.36, semi: 0, dur: 0.20 },
+          { b: 0.25, slot: aSlot, pan: 0.36, semi: 0, dur: 0.20 },
+          { b: 0.5, slot: aSlot, pan: -0.36, semi: 1 + lift, dur: 0.20 },
+          { b: 0.75, slot: aSlot, pan: 0.36, semi: 1 + lift, dur: 0.20 },
+          { b: 1.0, slot: bSlot, pan: 0.36, semi: 2 + lift, dur: 0.42, long: true },
+          { b: 1.5, slot: bSlot, pan: -0.36, semi: 2 + lift, dur: 0.22, reverse: isHip },
+          { b: 2.0, slot: aSlot, pan: 0, semi: 0, dur: 1.80, long: true, dubEcho: isHyper },
+        ];
+      }
+      emitNotes(bs, notes, 1.16, 1.24);
+    };
+
+    // ドロップ用A: 16分刻みと4分/2分フルフレーズ解放を大胆に対比させる2小節フック！
     const playPentatonicHook2Bars = (
       startBar: number,
       punchSlot: number,
@@ -2696,104 +2751,79 @@ export async function composeBabyRapInBrowser(
       const b0 = startBar * 4;
       const b1 = (startBar + 1) * 4;
       const lift = Math.min(1, transpose);
-      const hookBar1: [number, number, number, number, number][] =
-        pat.id === "otomat_hyper"
-          ? [
-              // 音ゲー風: 超高速16分連打＆ピンポン！
-              [0.0, aSlot, -0.40, 0 + lift, 0.18],
-              [0.25, bSlot, 0.40, 2 + lift, 0.18],
-              [0.5, aSlot, -0.40, 0 + lift, 0.18],
-              [0.75, bSlot, 0.40, 3 + lift, 0.18],
-              [1.0, aSlot, -0.40, 2 + lift, 0.18],
-              [1.25, bSlot, 0.40, 3 + lift, 0.18],
-              [1.5, aSlot, -0.40, 0 + lift, 0.22],
-              [2.0, bSlot, 0.40, 2 + lift, 0.18],
-              [2.25, aSlot, -0.40, 0 + lift, 0.18],
-              [2.5, bSlot, 0.40, 3 + lift, 0.18],
-              [2.75, aSlot, -0.40, 2 + lift, 0.18],
-              [3.0, bSlot, 0.40, 3 + lift, 0.18],
-              [3.25, aSlot, -0.40, 2 + lift, 0.18],
-              [3.5, bSlot, 0.40, 0 + lift, 0.22],
-            ]
-          : pat.id === "otomat_hiphop"
-          ? [
-              // ヒップホップ: 重いタメの効いた「ドンッ…タ・タン！」首振りフック！
-              [0.0, aSlot, -0.30, 0 + lift, 0.34],
-              [0.75, bSlot, 0.32, 2 + lift, 0.26],
-              [1.5, aSlot, -0.30, 0 + lift, 0.32],
-              [2.0, bSlot, 0.32, 3 + lift, 0.30],
-              [2.75, aSlot, -0.30, 2 + lift, 0.24],
-              [3.0, bSlot, 0.32, 0 + lift, 0.28],
-              [3.5, aSlot, -0.30, 2 + lift, 0.26],
-            ]
-          : pat.id === "otomat_matsuri"
-          ? [
-              // お祭り: 「ドドン！パパ・パン！」掛け声リズム！
-              [0.0, aSlot, -0.34, 0 + lift, 0.24],
-              [0.5, aSlot, -0.34, 2 + lift, 0.24],
-              [1.0, bSlot, 0.36, 3 + lift, 0.24],
-              [1.5, bSlot, 0.36, 3 + lift, 0.26],
-              [2.0, aSlot, -0.34, 0 + lift, 0.24],
-              [2.5, aSlot, -0.34, 2 + lift, 0.24],
-              [3.0, bSlot, 0.36, 3 + lift, 0.32],
-              [3.5, aSlot, -0.34, 0 + lift, 0.24],
-            ]
-          : [
-              // クラブ4つ打ち: 王道シンコペーション
-              [0.0, aSlot, -0.30, 0 + lift, 0.24],
-              [0.5, aSlot, 0.30, 0 + lift, 0.24],
-              [0.75, aSlot, -0.30, 2 + lift, 0.24],
-              [1.25, aSlot, 0.30, 2 + lift, 0.24],
-              [1.5, aSlot, -0.30, 3 + lift, 0.34],
-              [2.0, bSlot, 0.36, 0 + lift, 0.22],
-              [2.5, aSlot, -0.30, 2 + lift, 0.24],
-              [2.75, aSlot, 0.30, 2 + lift, 0.24],
-              [3.25, aSlot, -0.30, 0 + lift, 0.24],
-              [3.5, aSlot, 0.30, 0 + lift, 0.32],
-            ];
-      for (const [b, sIdx, pan, semi, maxB] of hookBar1) {
-        pushOtomatHit(sIdx, b0 + b, maxB, pan, semi, 1.18);
-      }
-      const hookBar2: [number, number, number, number, number][] =
-        pat.id === "otomat_hiphop"
-          ? [
-              [0.0, aSlot, -0.32, 2 + lift, 0.32],
-              [0.75, bSlot, 0.32, 3 + lift, 0.26],
-              [1.5, aSlot, -0.32, 2 + lift, 0.28],
-              [2.25, bSlot, 0.36, 0 + lift, 0.24],
-              [2.5, aSlot, -0.36, 2 + lift, 0.24],
-            ]
-          : pat.id === "otomat_matsuri"
-          ? [
-              [0.0, aSlot, -0.34, 2 + lift, 0.24],
-              [0.5, aSlot, -0.34, 3 + lift, 0.24],
-              [1.0, bSlot, 0.36, 3 + lift, 0.24],
-              [1.5, bSlot, 0.36, 2 + lift, 0.24],
-              [2.0, aSlot, -0.36, 0 + lift, 0.22],
-              [2.25, bSlot, 0.36, 2 + lift, 0.22],
-              [2.5, aSlot, -0.36, 3 + lift, 0.22],
-            ]
-          : [
-              [0.0, aSlot, -0.32, 2 + lift, 0.24],
-              [0.5, aSlot, 0.32, 3 + lift, 0.24],
-              [0.75, aSlot, -0.32, 3 + lift, 0.24],
-              [1.25, aSlot, 0.32, 2 + lift, 0.24],
-              [1.5, aSlot, -0.32, 2 + lift, 0.24],
-              [2.0, bSlot, 0.38, 0 + lift, 0.22],
-              [2.25, aSlot, -0.38, 2 + lift, 0.20],
-              [2.5, bSlot, 0.38, 0 + lift, 0.20],
-            ];
-      for (const [b, sIdx, pan, semi, maxB] of hookBar2) {
-        const isScratch = pat.id === "otomat_hiphop" && (b === 2.25 || b === 2.5);
-        pushOtomatHit(sIdx, b1 + b, maxB, pan, semi, 1.18, {
-          reverse: isScratch,
-          dubEcho: pat.id === "otomat_hyper" && (b === 1.5 || b === 2.5),
-        });
-      }
-      pushOtomatDrop(punchSlot, b1 + 3.0, 1.0, 1.24);
+      const isHip = pat.id === "otomat_hiphop";
+      const isHyper = pat.id === "otomat_hyper";
+      const isMatsuri = pat.id === "otomat_matsuri";
+
+      const hookBar1: OtomatNote[] = isHyper
+        ? [
+            // やまびこダブ: 超高速16分ピンポン×4 → 長フレーズ解放＋やまびこダブ！
+            { b: 0.0, slot: aSlot, pan: -0.40, semi: 0 + lift, dur: 0.18 },
+            { b: 0.25, slot: bSlot, pan: 0.40, semi: 2 + lift, dur: 0.18 },
+            { b: 0.5, slot: aSlot, pan: -0.40, semi: 0 + lift, dur: 0.18 },
+            { b: 0.75, slot: bSlot, pan: 0.40, semi: 3 + lift, dur: 0.18 },
+            { b: 1.0, slot: aSlot, pan: 0, semi: 0, dur: 1.35, long: true, dubEcho: true },
+            { b: 2.5, slot: bSlot, pan: -0.40, semi: 2 + lift, dur: 0.18 },
+            { b: 2.75, slot: aSlot, pan: 0.40, semi: 3 + lift, dur: 0.18 },
+            { b: 3.0, slot: bSlot, pan: 0, semi: 0, dur: 0.95, long: true, dubEcho: true },
+          ]
+        : isHip
+        ? [
+            // ヒップホップ: 4分でゆったり語ってから、16分で跳ねて解放！
+            { b: 0.0, slot: aSlot, pan: 0, semi: 0, dur: 1.15, long: true },
+            { b: 1.25, slot: bSlot, pan: 0.34, semi: 2 + lift, dur: 0.22 },
+            { b: 1.5, slot: bSlot, pan: -0.34, semi: 2 + lift, dur: 0.22 },
+            { b: 2.0, slot: aSlot, pan: -0.32, semi: 0 + lift, dur: 0.22 },
+            { b: 2.25, slot: aSlot, pan: 0.32, semi: 1 + lift, dur: 0.22 },
+            { b: 2.5, slot: aSlot, pan: 0, semi: 0, dur: 1.40, long: true },
+          ]
+        : isMatsuri
+        ? [
+            // お祭り: 「ド・ド・ドーン！」「ソ・レ・わっしょい！」の緩急！
+            { b: 0.0, slot: aSlot, pan: -0.34, semi: 0 + lift, dur: 0.22 },
+            { b: 0.25, slot: aSlot, pan: 0.34, semi: 2 + lift, dur: 0.22 },
+            { b: 0.5, slot: aSlot, pan: 0, semi: 0, dur: 1.25, long: true },
+            { b: 2.0, slot: bSlot, pan: 0.36, semi: 2 + lift, dur: 0.22 },
+            { b: 2.5, slot: aSlot, pan: -0.36, semi: 3 + lift, dur: 0.22 },
+            { b: 3.0, slot: bSlot, pan: 0, semi: 0, dur: 0.95, long: true },
+          ]
+        : [
+            // クラブ4つ打ち: 「ダ・ダ・ダ・ダ・おぎゃーー！」＋「ダッタタ・ダァー！」
+            { b: 0.0, slot: aSlot, pan: -0.34, semi: 0 + lift, dur: 0.20 },
+            { b: 0.25, slot: aSlot, pan: 0.34, semi: 0 + lift, dur: 0.20 },
+            { b: 0.5, slot: aSlot, pan: -0.34, semi: 2 + lift, dur: 0.20 },
+            { b: 0.75, slot: aSlot, pan: 0.34, semi: 2 + lift, dur: 0.20 },
+            { b: 1.0, slot: aSlot, pan: 0, semi: 0, dur: 1.30, long: true },
+            { b: 2.5, slot: bSlot, pan: -0.34, semi: 2 + lift, dur: 0.20 },
+            { b: 2.75, slot: aSlot, pan: 0.34, semi: 0 + lift, dur: 0.20 },
+            { b: 3.0, slot: bSlot, pan: 0, semi: 0, dur: 0.95, long: true },
+          ];
+      emitNotes(b0, hookBar1, 1.18, 1.24);
+
+      const hookBar2: OtomatNote[] = isHip
+        ? [
+            { b: 0.0, slot: aSlot, pan: -0.32, semi: 0 + lift, dur: 0.22 },
+            { b: 0.25, slot: aSlot, pan: 0.32, semi: 2 + lift, dur: 0.22 },
+            // 0.5〜1.0 休符のタメ → 1.0 で長フレーズ
+            { b: 1.0, slot: bSlot, pan: 0, semi: 0, dur: 1.15, long: true },
+            { b: 2.25, slot: aSlot, pan: -0.36, semi: 2 + lift, dur: 0.22, reverse: true },
+            { b: 2.5, slot: bSlot, pan: 0.36, semi: 0 + lift, dur: 0.22, reverse: true },
+          ]
+        : [
+            // 「ダッタタ・他の音・（タメ）→決め声オチ！」
+            { b: 0.0, slot: aSlot, pan: 0, semi: 0, dur: 0.70, long: true },
+            { b: 0.75, slot: bSlot, pan: 0.34, semi: 2 + lift, dur: 0.20 },
+            { b: 1.0, slot: aSlot, pan: -0.34, semi: 3 + lift, dur: 0.20 },
+            { b: 1.25, slot: bSlot, pan: 0.34, semi: 2 + lift, dur: 0.20 },
+            { b: 1.5, slot: aSlot, pan: 0, semi: 0, dur: 0.85, long: true, dubEcho: isHyper },
+            { b: 2.5, slot: bSlot, pan: 0.38, semi: 2 + lift, dur: 0.20, dubEcho: isHyper },
+            { b: 2.75, slot: aSlot, pan: -0.38, semi: 0 + lift, dur: 0.20 },
+          ];
+      emitNotes(b1, hookBar2, 1.18, 1.24);
+      pushOtomatDrop(punchSlot, b1 + 3.0, 1.15, 1.26);
     };
 
-    // ドロップ用B: ラスサビ掛け合い（音程を上げすぎず 0〜+4半音以内で赤ちゃんの原音を死守！）
+    // ドロップ用B: ラスサビ掛け合い（4分コール＆16分レスポンスの極上緩急！）
     const playClimaxHook2Bars = (
       startBar: number,
       punchSlot: number,
@@ -2804,36 +2834,32 @@ export async function composeBabyRapInBrowser(
       const b0 = startBar * 4;
       const b1 = (startBar + 1) * 4;
       const lift = Math.min(1, transpose);
-      const climax1: [number, number, number, number, number][] = [
-        [0.0, aSlot, -0.32, 0 + lift, 0.24],
-        [0.5, bSlot, 0.32, 2 + lift, 0.24],
-        [0.75, aSlot, -0.32, 2 + lift, 0.24],
-        [1.25, bSlot, 0.32, 3 + lift, 0.24],
-        [1.5, aSlot, -0.32, 3 + lift, 0.34],
-        [2.0, bSlot, 0.38, 0 + lift, 0.22],
-        [2.5, aSlot, -0.32, 3 + lift, 0.24],
-        [2.75, bSlot, 0.32, 2 + lift, 0.24],
-        [3.25, aSlot, -0.32, 2 + lift, 0.24],
-        [3.5, bSlot, 0.32, 0 + lift, 0.32],
+      const isHyper = pat.id === "otomat_hyper";
+      const climax1: OtomatNote[] = [
+        // 16分×4連打 → 同じ声を最後まで解放 → 相方が16分×2＋4分で返す！
+        { b: 0.0, slot: aSlot, pan: -0.36, semi: 0 + lift, dur: 0.20 },
+        { b: 0.25, slot: aSlot, pan: 0.36, semi: 1 + lift, dur: 0.20 },
+        { b: 0.5, slot: aSlot, pan: -0.36, semi: 2 + lift, dur: 0.20 },
+        { b: 0.75, slot: aSlot, pan: 0.36, semi: 2 + lift, dur: 0.20 },
+        { b: 1.0, slot: aSlot, pan: 0, semi: 0, dur: 1.25, long: true, dubEcho: isHyper },
+        { b: 2.5, slot: bSlot, pan: -0.36, semi: 2 + lift, dur: 0.20 },
+        { b: 2.75, slot: bSlot, pan: 0.36, semi: 3 + lift, dur: 0.20 },
+        { b: 3.0, slot: bSlot, pan: 0, semi: 0, dur: 0.95, long: true },
       ];
-      for (const [b, sIdx, pan, semi, maxB] of climax1) {
-        pushOtomatHit(sIdx, b0 + b, maxB, pan, semi, 1.18);
-      }
-      const climax2: [number, number, number, number, number][] = [
-        [0.0, aSlot, -0.34, 2 + lift, 0.22],
-        [0.25, bSlot, 0.34, 0 + lift, 0.20],
-        [0.5, aSlot, -0.34, 2 + lift, 0.22],
-        [0.75, bSlot, 0.34, 3 + lift, 0.24],
-        [1.25, aSlot, -0.34, 2 + lift, 0.22],
-        [1.5, bSlot, 0.34, 3 + lift, 0.22],
-        [2.0, aSlot, -0.38, 2 + lift, 0.20],
-        [2.25, bSlot, 0.38, 0 + lift, 0.20],
-        [2.5, aSlot, -0.38, 0 + lift, 0.20],
+      emitNotes(b0, climax1, 1.18, 1.26);
+
+      const climax2: OtomatNote[] = [
+        // 「ダッタタ・ダタタ」＋「他の音」＋休符の溜め→特大決め声！
+        { b: 0.0, slot: bSlot, pan: 0, semi: 0, dur: 0.70, long: true },
+        { b: 0.75, slot: aSlot, pan: -0.36, semi: 2 + lift, dur: 0.20 },
+        { b: 1.0, slot: bSlot, pan: 0.36, semi: 3 + lift, dur: 0.20 },
+        { b: 1.25, slot: aSlot, pan: -0.36, semi: 2 + lift, dur: 0.20 },
+        { b: 1.5, slot: aSlot, pan: 0, semi: 0, dur: 0.90, long: true, dubEcho: isHyper },
+        { b: 2.5, slot: bSlot, pan: 0.38, semi: 2 + lift, dur: 0.20 },
+        { b: 2.75, slot: aSlot, pan: -0.38, semi: 0 + lift, dur: 0.20 },
       ];
-      for (const [b, sIdx, pan, semi, maxB] of climax2) {
-        pushOtomatHit(sIdx, b1 + b, maxB, pan, semi, 1.20);
-      }
-      pushOtomatDrop(punchSlot, b1 + 3.0, 1.0, 1.26);
+      emitNotes(b1, climax2, 1.20, 1.26);
+      pushOtomatDrop(punchSlot, b1 + 3.0, 1.15, 1.28);
     };
 
     // ビルドアップ共通（2小節: 8分→16分加速＋オプションで最後32分連打・音程は0→+4半音の自然な範囲！）
@@ -2901,41 +2927,29 @@ export async function composeBabyRapInBrowser(
     }
 
     // ===== PART 1: 1番・第1陣キャスト（Bars 2-13） =====
-    // 1. Acapella Intro (Bars 2-3): 完全アカペラで本格ビート刻み突入！
-    playBeatboxBar(2, 0, leadA, subA);
-    for (const [b, sIdx, pan, semi] of [
-      [0.0, leadA, -0.36, 0],
-      [0.5, subA, 0.36, 2],
-      [0.75, leadA, -0.36, 0],
-      [1.25, leadA, -0.36, 0],
-      [1.5, subA, 0.36, 2],
-      [2.0, leadA, -0.38, 0],
-      [2.5, subA, 0.38, 2],
-      [3.0, leadA, -0.40, 2],
-      [3.25, subA, 0.40, 4],
-      [3.5, leadA, -0.42, 5],
-      [3.75, subA, 0.42, 7],
-    ] as [number, number, number, number][]) {
-      pushOtomatHit(sIdx, 3 * 4 + b, 0.20, pan, semi, 1.18);
-    }
+    // 1. Acapella Intro (Bars 2-3): 完全アカペラで「ダダダダ・おぎゃーー！」＋「ダッタタ・ダタタ」突入！
+    playBeatboxBar(2, 0, leadA, subA, 0);
+    playBeatboxBar(3, 1, leadA, subA, 1);
 
-    // 2. Verse 1 (Bars 4-7): 最小限の4つ打ちキック＋2・4拍クラップのみでグルーヴ固定
+    // 2. Verse 1 (Bars 4-7): 最小限の4つ打ちキック＋2・4拍クラップの上で4つの緩急型を展開！
     scheduleDrumBar(4, "kick_clap");
     scheduleDrumBar(5, "kick_clap");
     scheduleDrumBar(6, "kick_clap");
     scheduleDrum(ctx, bank, "kick", b2s(7 * 4 + 0), 0.88);
     scheduleDrum(ctx, bank, "kick", b2s(7 * 4 + 1), 0.88);
     scheduleDrum(ctx, bank, "clap", b2s(7 * 4 + 1), 0.68);
-    playBeatboxBar(4, 0, leadA, subA);
-    playBeatboxBar(5, 2, leadA, subA);
-    playBeatboxBar(6, 0, leadA, subA);
+    playBeatboxBar(4, 0, leadA, subA, 0);
+    playBeatboxBar(5, 1, leadA, subA, 1);
+    playBeatboxBar(6, 0, leadA, subA, 2);
     for (const [b, sIdx, pan, semi] of [
       [0.0, leadA, -0.36, 0],
-      [0.5, subA, 0.36, 2],
-      [1.0, leadA, -0.38, 3],
-      [1.5, subA, 0.38, 5],
+      [0.25, leadA, 0.36, 0],
+      [0.5, leadA, -0.36, 1],
+      [0.75, leadA, 0.36, 2],
+      [1.0, subA, 0.36, 2],
+      [1.5, subA, -0.36, 3],
     ] as [number, number, number, number][]) {
-      pushOtomatHit(sIdx, 7 * 4 + b, 0.22, pan, semi);
+      pushOtomatHit(sIdx, 7 * 4 + b, 0.20, pan, semi);
     }
     pushOtomatDrop(punchA, 7 * 4 + 2.0, 1.9, 1.24);
 
@@ -2971,9 +2985,9 @@ export async function composeBabyRapInBrowser(
     ] as [number, number, number, number][]) {
       pushOtomatHit(sIdx, 14 * 4 + b, 0.20, pan, semi, 1.18);
     }
-    playBeatboxBar(15, 2, leadB, subB);
+    playBeatboxBar(15, 1, leadB, subB, 3);
 
-    // 6. Verse 2 (Bars 16-19): 一貫した気持ちいい4つ打ち＋裏打ちハイハット＆シェイカーで第2陣(leadB, subB)が軽快に刻む！
+    // 6. Verse 2 (Bars 16-19): 一貫した気持ちいい4つ打ち＋裏打ちハイハット＆シェイカーで第2陣(leadB, subB)が長短の緩急で歌い刻む！
     scheduleDrum(ctx, bank, "crash", b2s(16 * 4), 0.62);
     scheduleDrumBar(16, "drive_4");
     scheduleDrumBar(17, "drive_4");
@@ -2981,9 +2995,9 @@ export async function composeBabyRapInBrowser(
     scheduleDrum(ctx, bank, "kick", b2s(19 * 4 + 0), 0.92);
     scheduleDrum(ctx, bank, "kick", b2s(19 * 4 + 1), 0.92);
     scheduleDrum(ctx, bank, "clap", b2s(19 * 4 + 1), 0.74);
-    playBeatboxBar(16, 0, leadB, subB);
-    playBeatboxBar(17, 2, leadB, subB);
-    playBeatboxBar(18, 0, leadB, subB);
+    playBeatboxBar(16, 0, leadB, subB, 0);
+    playBeatboxBar(17, 1, leadB, subB, 2);
+    playBeatboxBar(18, 0, leadB, subB, 3);
     for (const [b, sIdx, pan, semi] of [
       [0.0, leadB, -0.38, 0],
       [0.5, subB, 0.38, 2],
