@@ -288,7 +288,7 @@ export default function App() {
       setCameraStatus("");
       release();
     }
-    if (collected.length) await handleFileArray(collected, errors, started, recent);
+    if (collected.length) await handleFileArray(collected, errors, started, recent, true);
   };
 
   // Compose state
@@ -317,6 +317,7 @@ export default function App() {
     try { localStorage.setItem("babybeat.mvQuality", mvQuality); } catch { /* Optional preference. */ }
   }, [mvQuality]);
   const [composing, setComposing] = useState(false);
+  const [autoComposing, setAutoComposing] = useState(false);
   const [composeStatus, setComposeStatus] = useState<{ pct: number; msg: string } | null>(null);
   const [justCreatedSong, setJustCreatedSong] = useState<ComposedSong | null>(null);
   const [autoPlaySpotlight, setAutoPlaySpotlight] = useState(false);
@@ -566,12 +567,12 @@ export default function App() {
   const babyApprovedCount = approvedClips.filter(isApprovedBabyVoice).length;
   const firstMvPending = songs.length === 0 && (
     babyApprovedCount === 0 || firstImportActive || firstMvFailed ||
-    pendingAutoCompose || (composing && autoComposedRef.current)
+    pendingAutoCompose || autoComposing
   );
   // A running intake batch outlives the first composition. Once a song exists
   // (including on restore), never let that batch resurrect the onboarding UI.
   const showFirstMvProgress = firstMvPending && (firstMvFailed || pendingAutoCompose || firstImportActive ||
-    (composing && autoComposedRef.current) || (tab === "ingest" && !extracting && !composing));
+    autoComposing || (tab === "ingest" && !extracting && !composing));
   const fileCountLabel = extractProgress?.total
     ? `${extractProgress.processed ?? 0}/${extractProgress.total}本 処理済み`
     : undefined;
@@ -625,11 +626,11 @@ export default function App() {
     try { ordered = await newestFirst(files, errors, setCameraStatus); }
     finally { release(); setCameraStatus(""); }
     if (!ordered.length) return setError(errors[0] || "動画を確認できませんでした。");
-    await handleFileArray(ordered, errors, performance.now(), recent);
+    await handleFileArray(ordered, errors, performance.now(), recent, true);
   };
 
-  const handleFileArray = async (items: ImportItem[], errors: string[] = [], started = performance.now(), recent = 0) => {
-    if (items.length === 0 || extracting || pickerLockRef.current) return;
+  const handleFileArray = async (items: ImportItem[], errors: string[] = [], started = performance.now(), recent = 0, fromFolder = false) => {
+    if (items.length === 0 || extractingRef.current || composingRef.current || pickerLockRef.current) return;
 
     const firstImport = songs.length === 0 && babyApprovedCount === 0;
     const target = Math.min(recent || items.length, items.length);
@@ -833,12 +834,12 @@ export default function App() {
         await new Promise((r) => setTimeout(r, 0));
       }
       if (recent) {
-        backgroundBatch.length = succeeded + skipped + reconnected + failed;
+        if (isMobile) backgroundBatch.length = i;
         const left = i < items.length ? items.slice(i) : [];
         remainingRecentItemsRef.current = left;
         setRemainingRecentCount(left.length);
         setAllFolderVideosImported(left.length === 0 && failed === 0 && (succeeded + skipped + reconnected) > 0);
-      } else {
+      } else if (fromFolder) {
         remainingRecentItemsRef.current = [];
         setRemainingRecentCount(0);
         if (failed === 0 && (succeeded + skipped + reconnected) > 0) setAllFolderVideosImported(true);
@@ -955,6 +956,7 @@ export default function App() {
     const requested = performance.now();
     composingRef.current = true;
     setComposing(true);
+    setAutoComposing(isAuto);
     setComposeStatus({ pct: 5, msg: "作曲中…" });
     if (typeof window !== "undefined") {
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -979,7 +981,7 @@ export default function App() {
               mvLayout: mvLayoutToUse,
               voiceScope: !isAuto && customSettings ? voiceScope : "baby_only",
               voiceVariety: customSettings ? voiceVariety : "many",
-              playOrder: customSettings ? playOrder : "random",
+              playOrder: "random",
               videoFit: videoFitToUse,
               fastMode: mvQuality === "standard",
             })
@@ -1090,6 +1092,7 @@ export default function App() {
         : "曲を作れませんでした。取り込んだ声は残っています。もう一度お試しください。");
     } finally {
       setComposing(false);
+      setAutoComposing(false);
       setComposeStatus(null);
       releaseComposePause();
     }
@@ -1198,11 +1201,15 @@ export default function App() {
   } | null>(null);
   const usedVoiceVideoRef = useRef<HTMLVideoElement | null>(null);
   const usedVoiceSyncTimerRef = useRef<number | null>(null);
+  const usedVoiceSeekCleanupRef = useRef<(() => void) | null>(null);
+  const usedVoiceRequestIdRef = useRef(0);
   const clearUsedVoiceSyncTimer = () => {
     if (usedVoiceSyncTimerRef.current !== null) {
       window.clearTimeout(usedVoiceSyncTimerRef.current);
       usedVoiceSyncTimerRef.current = null;
     }
+    usedVoiceSeekCleanupRef.current?.();
+    usedVoiceSeekCleanupRef.current = null;
   };
   const clearUsedVoiceVideo = () => {
     clearUsedVoiceSyncTimer();
@@ -1212,13 +1219,15 @@ export default function App() {
     });
   };
   const closeUsedVoices = () => {
+    usedVoiceRequestIdRef.current++;
     setUsedVoicesOpen(false);
     setPlayedUsedVoiceIds([]);
     previewAudioRef.current?.pause();
     setPreviewingId(null);
     clearUsedVoiceVideo();
   };
-  const startUsedVoicePlayback = (clipId: string, videoEl?: HTMLVideoElement | null) => {
+  const startUsedVoicePlayback = (clipId: string, reqId: number, videoEl?: HTMLVideoElement | null) => {
+    if (reqId !== usedVoiceRequestIdRef.current) return;
     clearUsedVoiceSyncTimer();
     setUsedVoiceVideo((prev) => (prev && prev.clipId === clipId ? { ...prev, ready: true } : prev));
     if (videoEl) {
@@ -1233,18 +1242,21 @@ export default function App() {
   const toggleUsedVoicePreview = async (clip: VoiceClip) => {
     setPlayedUsedVoiceIds((prev) => (prev.includes(clip.id) ? prev : [...prev, clip.id]));
     if (previewingId === clip.id) {
+      usedVoiceRequestIdRef.current++;
       clearUsedVoiceSyncTimer();
       previewAudioRef.current?.pause();
       usedVoiceVideoRef.current?.pause();
       setPreviewingId(null);
       return;
     }
+    const reqId = ++usedVoiceRequestIdRef.current;
     clearUsedVoiceSyncTimer();
     if (!previewAudioRef.current) previewAudioRef.current = new Audio();
     previewAudioRef.current.pause();
     previewAudioRef.current.src = clip.wavUrl;
     previewAudioRef.current.currentTime = 0;
     previewAudioRef.current.onended = () => {
+      if (reqId !== usedVoiceRequestIdRef.current) return;
       usedVoiceVideoRef.current?.pause();
       setPreviewingId(null);
     };
@@ -1256,17 +1268,17 @@ export default function App() {
       const dur = Number.isFinite(el.duration) && el.duration > 0.1 ? el.duration : 10;
       const target = Math.max(0, Math.min(dur - 0.08, usedVoiceVideo.startSec));
       if (Math.abs(el.currentTime - target) < 0.05 && el.readyState >= 2) {
-        startUsedVoicePlayback(clip.id, el);
+        startUsedVoicePlayback(clip.id, reqId, el);
       } else {
         const onSeeked = () => {
-          el.removeEventListener("seeked", onSeeked);
-          startUsedVoicePlayback(clip.id, el);
+          usedVoiceSeekCleanupRef.current = null;
+          startUsedVoicePlayback(clip.id, reqId, el);
         };
         el.addEventListener("seeked", onSeeked, { once: true });
+        usedVoiceSeekCleanupRef.current = () => el.removeEventListener("seeked", onSeeked);
         el.currentTime = target;
         usedVoiceSyncTimerRef.current = window.setTimeout(() => {
-          el.removeEventListener("seeked", onSeeked);
-          startUsedVoicePlayback(clip.id, el);
+          startUsedVoicePlayback(clip.id, reqId, el);
         }, 1000);
       }
       return;
@@ -1294,11 +1306,17 @@ export default function App() {
       }
     }
 
+    // 非同期処理中に別の声へ切り替わった／モーダルを閉じた場合は破棄してリークを防ぐ
+    if (reqId !== usedVoiceRequestIdRef.current) {
+      if (videoInfo?.revoke) URL.revokeObjectURL(videoInfo.url);
+      return;
+    }
+
     if (videoInfo) {
       setUsedVoiceVideo({ clipId: clip.id, ...videoInfo, ready: false });
       // 万が一シークイベントが発火しない場合でも1.2秒後には確実に再生開始する
       usedVoiceSyncTimerRef.current = window.setTimeout(() => {
-        startUsedVoicePlayback(clip.id, usedVoiceVideoRef.current);
+        startUsedVoicePlayback(clip.id, reqId, usedVoiceVideoRef.current);
       }, 1200);
     } else {
       previewAudioRef.current.play().catch(() => {});
@@ -1306,8 +1324,7 @@ export default function App() {
   };
   useEffect(() => {
     setSaveMenuOpen(false);
-    setUsedVoicesOpen(false);
-    clearUsedVoiceVideo();
+    closeUsedVoices();
   }, [featured?.id, tab]);
   const canShareVideo = typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof navigator.canShare === "function";
   const handleShareMv = async (song: ComposedSong) => {
@@ -1338,9 +1355,14 @@ export default function App() {
 
   const deleteSong = (id: string) => {
     if (!window.confirm("この曲とMVをアルバムから削除しますか？")) return;
+    const removed = songs.find((s) => s.id === id);
     if (songs.length === 1) setTab(babyApprovedCount > 0 ? "compose" : "ingest");
     setSongs((prev) => prev.filter((s) => s.id !== id));
     if (justCreatedSong?.id === id) setJustCreatedSong(null);
+    if (removed) {
+      if (removed.wavUrl) URL.revokeObjectURL(removed.wavUrl);
+      if (removed.mp4Url) URL.revokeObjectURL(removed.mp4Url);
+    }
 
     deleteSongRecord(id).catch(() => {});
   };
@@ -1528,7 +1550,7 @@ export default function App() {
       <button className="btn btn-primary latest" disabled={busy} data-testid="recent-videos"
         onClick={() => {
           const rest = remainingRecentItemsRef.current;
-          if (rest.length > 0) void handleFileArray(rest, [], performance.now(), limit);
+          if (rest.length > 0) void handleFileArray(rest, [], performance.now(), limit, true);
           else void handlePickFolder(savedDirHandle ?? undefined, limit);
         }}>
         <History size={21}/>{remainingRecentCount >= limit ? `次の${limit}本を取り込む` : `残りの${remainingRecentCount}本を取り込む`}
@@ -1644,7 +1666,10 @@ export default function App() {
           <button
             type="button"
             className="voice-count-btn"
-            onClick={() => setUsedVoicesOpen(true)}
+            onClick={() => {
+              completedMvRef.current?.pause();
+              setUsedVoicesOpen(true);
+            }}
           >
             <Mic2 size={14}/>声 {(featured.usedClipIds ?? []).length}件を確認
           </button>
@@ -1815,19 +1840,24 @@ export default function App() {
                                   const dur = Number.isFinite(el.duration) && el.duration > 0.1 ? el.duration : 10;
                                   const target = Math.max(0, Math.min(dur - 0.08, activeVideo.startSec));
                                   if (target <= 0.02) {
-                                    if (el.readyState >= 2) startUsedVoicePlayback(c.id, el);
+                                    if (el.readyState >= 2) startUsedVoicePlayback(c.id, usedVoiceRequestIdRef.current, el);
                                   } else {
                                     el.currentTime = target;
                                   }
                                 }}
                                 onSeeked={(e) => {
                                   if (previewingId === c.id && !activeVideo.ready) {
-                                    startUsedVoicePlayback(c.id, e.currentTarget);
+                                    startUsedVoicePlayback(c.id, usedVoiceRequestIdRef.current, e.currentTarget);
                                   }
                                 }}
                                 onLoadedData={(e) => {
                                   if (previewingId === c.id && !activeVideo.ready && activeVideo.startSec <= 0.02) {
-                                    startUsedVoicePlayback(c.id, e.currentTarget);
+                                    startUsedVoicePlayback(c.id, usedVoiceRequestIdRef.current, e.currentTarget);
+                                  }
+                                }}
+                                onError={() => {
+                                  if (previewingId === c.id && !activeVideo.ready) {
+                                    startUsedVoicePlayback(c.id, usedVoiceRequestIdRef.current);
                                   }
                                 }}
                               />
@@ -2142,6 +2172,7 @@ export default function App() {
             {customSettings && (
             <div className="row" style={{ justifyContent: "space-between", marginTop: 12, flexWrap: "wrap", gap: 10 }}>
               <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+                {composeMode !== "baby_rap" && (
                 <label className="row" style={{ fontSize: "0.82rem", color: "var(--muted)", gap: 6 }}>
                   <span>並べ方</span>
                   <select
@@ -2153,6 +2184,7 @@ export default function App() {
                     <option value="chronological">成長順（撮影日が古い順）</option>
                   </select>
                 </label>
+                )}
                 <label className="row" style={{ fontSize: "0.82rem", color: "var(--muted)", gap: 6 }}>
                   <span>声の対象</span>
                   <select
@@ -2164,7 +2196,7 @@ export default function App() {
                     <option value="with_family">親・家族の声もいっしょ</option>
                   </select>
                 </label>
-                {composeMode !== "baby_rap" && (
+                {composeMode !== "baby_rap" && !isMobile && (
                 <label className="row" style={{ fontSize: "0.82rem", color: "var(--muted)", gap: 6 }}>
                   <span>MV画面</span>
                   <select

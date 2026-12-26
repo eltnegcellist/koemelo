@@ -465,6 +465,7 @@ async function decodeRange(file: File, samples: Sample[], scale: number, cfg: Au
       while (group.length < BATCH && i < samples.length && samples[i].cts < mediaTo * scale) group.push(samples[i++]);
       const blobs = await readPackets(file, group, cache);
       for (const [j,s] of group.entries()) {
+        if (error) throw error;
         decoder.decode(new EncodedAudioChunk({ type:"key", data:blobs[j], timestamp:Math.round(s.cts / scale * 1e6),
           duration:Math.round(s.duration / scale * 1e6) }));
         packets++;

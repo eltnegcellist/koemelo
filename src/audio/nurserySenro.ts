@@ -24,16 +24,16 @@ export const senroShort = {
     ] as [number,number][],
     // Independent BabyBeat chords; closing dominant keeps the phrase open, as in source.
     chordsPerHalfBar:["C","C","C","C","F","F","C","C","C","C","C","C","Dm","G","G","G"],
-    // 後半8小節（2番・赤ちゃん歌声用）：トニック C（ド）で気持ちよく完結！
+    // 後半8小節（2番・赤ちゃん歌声用）：正しい和声（F→C→G→C）でトニック C（ド）へ気持ちよく完結！
     secondVerseNotes: [
       [60,1.5],[55,.5],[60,.75],[55,.25],[60,.75],[62,.25],
       [64,2],[60,2],
       [65,1.5],[65,.5],[60,1],[62,1],
       [64,2],[0,2],
-      [67,1.5],[67,.5],[65,1],[64,1],
-      [65,2],[69,2],
-      [67,1.5],[67,.5],[62,1],[64,1],
+      [69,1.5],[69,.5],[69,1],[67,1],
+      [64,2],[60,2],
+      [62,1.5],[62,.5],[64,1],[62,1],
       [60,2],[0,2],
     ] as [number,number][],
-    secondVerseChordsPerHalfBar:["C","C","C","C","F","F","C","C","G","G","F","F","C","G","C","C"],
+    secondVerseChordsPerHalfBar:["C","C","C","C","F","F","C","C","F","F","C","C","G","G","C","C"],
 };

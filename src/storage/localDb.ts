@@ -45,7 +45,11 @@ interface StoredSong {
   id: string;
   title: string;
   mode: ComposedSong["mode"];
+  beatStyle?: string;
   mvLayout: ComposedSong["mvLayout"];
+  playOrder?: ComposedSong["playOrder"];
+  videoFit?: ComposedSong["videoFit"];
+  mvQuality?: ComposedSong["mvQuality"];
   bpm: number;
   durationSec: number;
   usedClipIds: string[];
@@ -83,6 +87,7 @@ function txPut(db: IDBDatabase, store: string, value: unknown): Promise<void> {
     tx.objectStore(store).put(value);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("保存処理が中断されました"));
   });
 }
 
@@ -92,6 +97,7 @@ function txDelete(db: IDBDatabase, store: string, key: string): Promise<void> {
     tx.objectStore(store).delete(key);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("削除処理が中断されました"));
   });
 }
 
@@ -101,6 +107,7 @@ function txGetAll<T>(db: IDBDatabase, store: string): Promise<T[]> {
     const req = tx.objectStore(store).getAll();
     req.onsuccess = () => resolve(req.result as T[]);
     req.onerror = () => reject(req.error);
+    tx.onabort = () => reject(tx.error ?? new Error("読み込み処理が中断されました"));
   });
 }
 
@@ -114,13 +121,17 @@ function toStoredClip(c: VoiceClip): StoredClip {
 
 export async function clearClipsOnly(): Promise<void> {
   const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction("clips", "readwrite");
-    tx.objectStore("clips").clear();
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("clips", "readwrite");
+      tx.objectStore("clips").clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error("削除処理が中断されました"));
+    });
+  } finally {
+    db.close();
+  }
 }
 
 /** Keep the last usable result and commit replacement as one atomic write. */
@@ -289,43 +300,51 @@ export async function saveClipSnippet(clip: VoiceClip): Promise<boolean> {
 
 export async function saveDirectoryHandle(dirHandle: FileSystemDirectoryHandle): Promise<void> {
   const db = await openDb();
-  await txPut(db, "meta", { key: "lastDirHandle", value: dirHandle });
-  db.close();
+  try {
+    await txPut(db, "meta", { key: "lastDirHandle", value: dirHandle });
+  } finally {
+    db.close();
+  }
 }
 
 export async function loadDirectoryHandle(): Promise<FileSystemDirectoryHandle | null> {
   const db = await openDb();
-  const res = await new Promise<FileSystemDirectoryHandle | null>((resolve) => {
-    const tx = db.transaction("meta", "readonly");
-    const req = tx.objectStore("meta").get("lastDirHandle");
-    req.onsuccess = () => resolve((req.result?.value as FileSystemDirectoryHandle) || null);
-    req.onerror = () => resolve(null);
-  });
-  db.close();
-  return res;
+  try {
+    return await new Promise<FileSystemDirectoryHandle | null>((resolve) => {
+      const tx = db.transaction("meta", "readonly");
+      const req = tx.objectStore("meta").get("lastDirHandle");
+      req.onsuccess = () => resolve((req.result?.value as FileSystemDirectoryHandle) || null);
+      req.onerror = () => resolve(null);
+    });
+  } finally {
+    db.close();
+  }
 }
 
 /** 旧バージョンで IndexedDB にコピー保存されていた重い動画Blobだけを削除してMac容量を即座に解放する */
 export async function stripLegacyVideoBlobs(): Promise<number> {
   const db = await openDb();
-  const rawVideos = await txGetAll<StoredVideo>(db, "videos");
-  let freedBytes = 0;
-  for (const v of rawVideos) {
-    if (v.file) {
-      freedBytes += v.file.size;
-      const cleaned: StoredVideo = {
-        id: v.id,
-        handle: v.handle,
-        name: v.name,
-        durationSec: v.durationSec,
-        fingerprint: v.fingerprint,
-        dateLabel: v.dateLabel, autoNormalPending: v.autoNormalPending,
-      };
-      await txPut(db, "videos", cleaned);
+  try {
+    const rawVideos = await txGetAll<StoredVideo>(db, "videos");
+    let freedBytes = 0;
+    for (const v of rawVideos) {
+      if (v.file) {
+        freedBytes += v.file.size;
+        const cleaned: StoredVideo = {
+          id: v.id,
+          handle: v.handle,
+          name: v.name,
+          durationSec: v.durationSec,
+          fingerprint: v.fingerprint,
+          dateLabel: v.dateLabel, autoNormalPending: v.autoNormalPending,
+        };
+        await txPut(db, "videos", cleaned);
+      }
     }
+    return freedBytes;
+  } finally {
+    db.close();
   }
-  db.close();
-  return freedBytes;
 }
 
 export async function saveVideoAndClips(video: SourceVideo, clips: VoiceClip[]): Promise<void> {
@@ -365,30 +384,40 @@ export async function saveClipUpdate(clip: VoiceClip): Promise<void> {
 }
 
 export async function saveSongRecord(song: ComposedSong): Promise<void> {
-  const db = await openDb();
   const wavBlob = await fetch(song.wavUrl).then((r) => r.blob());
   const mp4Blob = song.mp4Url ? await fetch(song.mp4Url).then((r) => r.blob()) : null;
-  const ss: StoredSong = {
-    id: song.id,
-    title: song.title,
-    mode: song.mode,
-    mvLayout: song.mvLayout,
-    bpm: song.bpm,
-    durationSec: song.durationSec,
-    usedClipIds: song.usedClipIds,
-    timeline: song.timeline,
-    wavBlob,
-    mp4Blob,
-    createdAt: song.createdAt,
-  };
-  await txPut(db, "songs", ss);
-  db.close();
+  const db = await openDb();
+  try {
+    const ss: StoredSong = {
+      id: song.id,
+      title: song.title,
+      mode: song.mode,
+      beatStyle: song.beatStyle,
+      mvLayout: song.mvLayout,
+      playOrder: song.playOrder,
+      videoFit: song.videoFit,
+      mvQuality: song.mvQuality,
+      bpm: song.bpm,
+      durationSec: song.durationSec,
+      usedClipIds: song.usedClipIds,
+      timeline: song.timeline,
+      wavBlob,
+      mp4Blob,
+      createdAt: song.createdAt,
+    };
+    await txPut(db, "songs", ss);
+  } finally {
+    db.close();
+  }
 }
 
 export async function deleteSongRecord(songId: string): Promise<void> {
   const db = await openDb();
-  await txDelete(db, "songs", songId);
-  db.close();
+  try {
+    await txDelete(db, "songs", songId);
+  } finally {
+    db.close();
+  }
 }
 
 export async function clearAllLocalData(): Promise<void> {
@@ -415,12 +444,18 @@ export async function loadAllLocalData(): Promise<{
   dirHandle: FileSystemDirectoryHandle | null;
 }> {
   const db = await openDb();
-  const [rawVideos, rawClips, rawSongs] = await Promise.all([
-    txGetAll<StoredVideo>(db, "videos"),
-    txGetAll<StoredClip>(db, "clips"),
-    txGetAll<StoredSong>(db, "songs"),
-  ]);
-  db.close();
+  let rawVideos: StoredVideo[];
+  let rawClips: StoredClip[];
+  let rawSongs: StoredSong[];
+  try {
+    [rawVideos, rawClips, rawSongs] = await Promise.all([
+      txGetAll<StoredVideo>(db, "videos"),
+      txGetAll<StoredClip>(db, "clips"),
+      txGetAll<StoredSong>(db, "songs"),
+    ]);
+  } finally {
+    db.close();
+  }
   const dirHandle = await loadDirectoryHandle();
 
   let legacyBlobBytes = 0;
@@ -474,7 +509,11 @@ export async function loadAllLocalData(): Promise<{
       id: s.id,
       title: s.title,
       mode: s.mode,
+      beatStyle: s.beatStyle,
       mvLayout: s.mvLayout,
+      playOrder: s.playOrder,
+      videoFit: s.videoFit,
+      mvQuality: s.mvQuality,
       bpm: s.bpm,
       durationSec: s.durationSec,
       usedClipIds: s.usedClipIds,

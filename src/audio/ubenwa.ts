@@ -86,8 +86,21 @@ export async function verifyClipWithUbenwa(
   for (let i = 0; i < clip16k.length; i++) norm[i] = clip16k[i] * scale;
 
   const inputTensor = new ort.Tensor("float32", norm, [1, norm.length]);
-  const outputs = await session.run({ audio: inputTensor });
-  const probs = outputs.probs.data as Float32Array;
+  let outputs: Awaited<ReturnType<typeof session.run>> | undefined;
+  let probs: Float32Array;
+  try {
+    outputs = await session.run({ audio: inputTensor });
+    probs = Float32Array.from(outputs.probs.data as Float32Array);
+  } finally {
+    inputTensor.dispose();
+    if (outputs) {
+      for (const t of Object.values(outputs)) {
+        if (t && typeof (t as { dispose?: () => void }).dispose === "function") {
+          (t as { dispose: () => void }).dispose();
+        }
+      }
+    }
+  }
 
   const babyBabble = probs[BABY_BABBLE_IDX] || 0;
   const babyCry = probs[BABY_CRY_IDX] || 0;

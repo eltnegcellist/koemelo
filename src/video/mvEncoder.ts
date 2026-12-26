@@ -148,6 +148,7 @@ function drawVideoCell(
   if (v instanceof HTMLVideoElement && !isVideoDrawable(v)) return false;
   const vw = v instanceof HTMLVideoElement ? v.videoWidth : v instanceof HTMLCanvasElement ? v.width : v.displayWidth;
   const vh = v instanceof HTMLVideoElement ? v.videoHeight : v instanceof HTMLCanvasElement ? v.height : v.displayHeight;
+  if (!vw || !vh) return false;
   const draw = (x: number, y: number, w: number, h: number) => {
     if ("draw" in v) v.draw(ctx, x, y, w, h);
     else ctx.drawImage(v, x, y, w, h);
@@ -767,7 +768,7 @@ export async function buildMvInBrowser(
     snap.height = snapSize;
     const sctx = snap.getContext("2d", { alpha: false });
     if (!sctx) return;
-    drawVideoCell(sctx, vel, { x: 0, y: 0, w: snapSize, h: snapSize }, { fastBg: true, crop: true });
+    if (!drawVideoCell(sctx, vel, { x: 0, y: 0, w: snapSize, h: snapSize }, { fastBg: true, crop: true })) return;
     entry.frames.push(snap);
     entry.lastSourceSec = sourceSec;
   };
@@ -844,18 +845,19 @@ export async function buildMvInBrowser(
         { x: w3 + gap, y: 0, w: w3, h: SIZE },
         { x: (w3 + gap) * 2, y: 0, w: SIZE - (w3 + gap) * 2, h: SIZE },
       ];
+      const allowFlip = !isOtomatPhrase && shownEv?.kind !== "otomat_phrase";
       const activeIdx = shownEv ? (shownEv.hitIndex ?? 0) % 3 : 1;
       for (let i = 0; i < 3; i++) {
         const isHitCell = i === activeIdx;
         const src: CellSource = isHitCell ? vel : getLoopFrame(ids[i], t, i * 4, vel);
-        const cellZoom = isHitCell && isOtomatHit ? 1 + 0.14 * Math.exp(-mainElapsed * 18) : 1;
+        const cellZoom = isHitCell && isOtomatActive ? 1 + (isOtomatPhrase ? 0.08 : 0.14) * Math.exp(-mainElapsed * 16) : 1;
         drawVideoCell(ctx, src, rects[i], {
-          flipX: i === 2 ? !((shownEv?.hitIndex ?? 0) % 2 === 1) : isHitCell && (shownEv?.hitIndex ?? 0) % 2 === 1,
+          flipX: allowFlip && (i === 2 ? !((shownEv?.hitIndex ?? 0) % 2 === 1) : isHitCell && (shownEv?.hitIndex ?? 0) % 2 === 1),
           zoom: cellZoom,
           fastBg: true,
           crop: true,
         });
-        if (isHitCell && isOtomatHit && mainElapsed < 0.13) {
+        if (isHitCell && isOtomatActive && mainElapsed < 0.13) {
           ctx.save();
           ctx.strokeStyle = cols[i];
           ctx.lineWidth = Math.max(8, Math.round(SIZE * 0.018));
@@ -879,18 +881,19 @@ export async function buildMvInBrowser(
         { x: 0, y: 0, w: SIZE, h: halfH },
         { x: 0, y: halfH + gap, w: SIZE, h: SIZE - halfH - gap },
       ];
+      const allowFlip = !isOtomatPhrase && shownEv?.kind !== "otomat_phrase";
       const isBottom = shownEv ? shownEv.clipId === ids[1] || (shownEv.clipId !== ids[0] && (shownEv.hitIndex ?? 0) % 2 === 1) : false;
       for (let i = 0; i < 2; i++) {
         const isHitCell = i === (isBottom ? 1 : 0);
         const baseSrc = isHitCell ? (isOtomatScratch && shownEv ? getReverseFrame(shownEv.clipId, mainElapsed, vel) : vel) : getLoopFrame(ids[i], t, i * 4, vel);
-        const cellZoom = isHitCell && isOtomatHit ? 1 + 0.13 * Math.exp(-mainElapsed * 16) : 1;
+        const cellZoom = isHitCell && isOtomatActive ? 1 + (isOtomatPhrase ? 0.08 : 0.13) * Math.exp(-mainElapsed * 16) : 1;
         drawVideoCell(ctx, baseSrc, rects[i], {
-          flipX: isHitCell && shownEv ? (shownEv.hitIndex ?? 0) % 2 === 1 : i === 1,
+          flipX: isHitCell ? (allowFlip && shownEv ? (shownEv.hitIndex ?? 0) % 2 === 1 : false) : i === 1,
           zoom: cellZoom,
           fastBg: true,
           crop: true,
         });
-        if (isHitCell && isOtomatHit && mainElapsed < 0.14) {
+        if (isHitCell && isOtomatActive && mainElapsed < 0.14) {
           ctx.save();
           ctx.strokeStyle = cols[i];
           ctx.lineWidth = Math.max(8, Math.round(SIZE * 0.018));
@@ -999,19 +1002,20 @@ export async function buildMvInBrowser(
       ];
       let activeIdx = shownEv ? padIds.indexOf(shownEv.clipId) : -1;
       if (activeIdx < 0 && shownEv) activeIdx = (shownEv.hitIndex ?? 0) % 4;
+      const allowFlip = !isOtomatPhrase && shownEv?.kind !== "otomat_phrase";
       for (let i = 0; i < 4; i++) {
         const isHitCell = i === activeIdx;
         const src: CellSource = isHitCell ? vel : getLoopFrame(padIds[i], t, i * 3, vel);
-        const cellZoom = isHitCell && isOtomatHit ? 1 + 0.15 * Math.exp(-mainElapsed * 18) : 1;
+        const cellZoom = isHitCell && isOtomatActive ? 1 + (isOtomatPhrase ? 0.08 : 0.15) * Math.exp(-mainElapsed * 18) : 1;
         drawVideoCell(ctx, src, rects[i], {
           highlight: false,
           borderOnly: false,
-          flipX: isHitCell && shownEv ? (shownEv.hitIndex ?? 0) % 2 === 1 : i >= otomatPadClips.length,
+          flipX: isHitCell ? (allowFlip && shownEv ? (shownEv.hitIndex ?? 0) % 2 === 1 : false) : i >= otomatPadClips.length,
           zoom: cellZoom,
           fastBg: true,
           crop: true,
         });
-        if (isHitCell && isOtomatHit && mainElapsed < 0.14) {
+        if (isHitCell && isOtomatActive && mainElapsed < 0.14) {
           ctx.save();
           ctx.strokeStyle = padColors[i];
           ctx.lineWidth = Math.max(8, Math.round(SIZE * 0.018));
@@ -1045,19 +1049,20 @@ export async function buildMvInBrowser(
       ctx.save();
       ctx.translate(shakeX, shakeY);
       const ids = [leftId, rightId];
+      const allowFlip = !isOtomatPhrase && shownEv?.kind !== "otomat_phrase";
       for (let i = 0; i < 2; i++) {
         const isHitCell = i === (isRightActive ? 1 : 0);
         const src: CellSource = isHitCell ? vel : getLoopFrame(ids[i], t, i * 4, vel);
-        const cellZoom = (isHitCell && isOtomatHit ? 1 + 0.13 * Math.exp(-mainElapsed * 18) : 1) + buildProg * 0.08;
+        const cellZoom = (isHitCell && isOtomatActive ? 1 + (isOtomatPhrase ? 0.08 : 0.13) * Math.exp(-mainElapsed * 18) : 1) + buildProg * 0.08;
         drawVideoCell(ctx, src, rects[i], {
           highlight: false,
           borderOnly: false,
-          flipX: isHitCell && shownEv ? (shownEv.hitIndex ?? 0) % 2 === 1 : i === 1,
+          flipX: isHitCell ? (allowFlip && shownEv ? (shownEv.hitIndex ?? 0) % 2 === 1 : false) : i === 1,
           zoom: cellZoom,
           fastBg: true,
           crop: true,
         });
-        if (isHitCell && isOtomatHit && mainElapsed < 0.13) {
+        if (isHitCell && isOtomatActive && mainElapsed < 0.13) {
           ctx.save();
           ctx.strokeStyle = sideColors[i];
           ctx.lineWidth = Math.max(8, Math.round(SIZE * 0.018));
@@ -1146,22 +1151,33 @@ export async function buildMvInBrowser(
       && videos.every(v => v.file || v.objectUrl.startsWith("blob:")) && totalFrames <= FPS * 300) {
     try {
       const { renderFastMp4 } = await import("./fastMp4");
+      let lastMelNote: TimelineEvent | undefined = melodyVoiceEvs[0];
       const frames = Array.from({length: totalFrames}, (_, index) => {
         const t = index / FPS;
         const active = sortedTl.filter(ev => ev.tSec <= t && t <= ev.tSec + ev.durSec);
         const {sv, targetSec, mainEv, shownEv} = planFrame(t, active);
         const note = active.find(ev => ev.kind === "melody_voice");
-        // 音符ごとの端数ズレで PiP タイムスタンプが数百個に膨らみ Inset cache limit (256) を超えるのを防ぐため、FPS 刻みへ量子化
-        const pipBase = melodyVoiceEvs[0];
-        const pipStart = note && pipBase && note.videoId === pipBase.videoId ? note.sourceStartSec : (pipBase?.sourceStartSec ?? 0);
-        const pip = melodySpanStart >= 0 && t >= melodySpanStart && t <= melodySpanEnd
-          ? note
-            ? Number((pipStart + Math.round(Math.max(0, t - note.tSec) * FPS) / FPS).toFixed(4))
-            : Number((pipBase?.sourceStartSec ?? 0).toFixed(4))
+        if (note) lastMelNote = note;
+        // 実際に歌っている音符の動画へワイプを切り替え、FPS 刻みへ量子化して軽量キャッシュで使い回す
+        const pipEv = note ?? lastMelNote;
+        const pipSv = pipEv ? videoById.get(pipEv.videoId) : undefined;
+        const pip = melodySpanStart >= 0 && t >= melodySpanStart && t <= melodySpanEnd && pipEv && pipSv
+          ? {
+              sv: pipSv,
+              t: Number(
+                wrapForwardTime(
+                  note
+                    ? pipEv.sourceStartSec + Math.round(Math.max(0, t - note.tSec) * FPS) / FPS
+                    : pipEv.sourceStartSec,
+                  pipSv.durationSec,
+                  pipEv.sourceStartSec
+                ).toFixed(4)
+              ),
+            }
           : undefined;
         return {sv, targetSec, pip, mainEv, shownEv, singing: Boolean(note)};
       });
-      const result = await renderFastMp4(song, SIZE, FPS, frames, videoById.get(melodyVoiceEvs[0]?.videoId),
+      const result = await renderFastMp4(song, SIZE, FPS, frames,
         paintMain, paintInset, (context, sample, size) => {
           drawVideoCell(context, sample, {x:0,y:0,w:size,h:size}, {fastBg:mobile,crop:useCrop});
         }, onProgress, fast && useCrop ? savedClips : undefined);
@@ -1215,9 +1231,10 @@ export async function buildMvInBrowser(
     fastStart: "in-memory",
   });
 
+  let encodeErr: unknown = null;
   const videoEncoder = new VideoEncoder({
     output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-    error: (e) => console.error("VideoEncoder error:", e),
+    error: (e) => { encodeErr ??= e; console.error("VideoEncoder error:", e); },
   });
 
   // H.264 High Profile → Baseline フォールバック
@@ -1248,7 +1265,7 @@ export async function buildMvInBrowser(
 
   const audioEncoder = new AudioEncoder({
     output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
-    error: (e) => console.error("AudioEncoder error:", e),
+    error: (e) => { encodeErr ??= e; console.error("AudioEncoder error:", e); },
   });
   audioEncoder.configure({
     codec: "mp4a.40.2",
@@ -1376,14 +1393,21 @@ export async function buildMvInBrowser(
       await seekVideo(vel, targetSec, mobile ? 700 : 450);
       paintMain(ctx, vel, t, sv, mainEv, shownEv);
 
-      // 後半サビの赤ちゃんメロディ区間中は、右上に小さくPiP枠を常時表示して音符に合わせて歌わせる（ちらつきゼロ！）
+      // 後半サビの赤ちゃんメロディ区間中は、実際に歌っている声の動画を右上のPiP枠へ切り替えて表示！
       if (pipVideoEl && melodySpanStart >= 0 && t >= melodySpanStart && t <= melodySpanEnd) {
         const activeMel = activeEvs.find((ev) => ev.kind === "melody_voice");
-        const pipBase = melodyVoiceEvs[0];
-        const pipStart = activeMel && pipBase && activeMel.videoId === pipBase.videoId ? activeMel.sourceStartSec : (pipBase?.sourceStartSec ?? 0);
-        const pipTargetSec = activeMel
-          ? pipStart + Math.max(0, t - activeMel.tSec)
-          : (pipBase?.sourceStartSec ?? 0);
+        const pipEv = activeMel ?? [...melodyVoiceEvs].reverse().find((ev) => ev.tSec <= t) ?? melodyVoiceEvs[0];
+        const pipSv = pipEv ? videoById.get(pipEv.videoId) : undefined;
+        if (pipSv?.objectUrl && pipVideoEl.src !== pipSv.objectUrl) {
+          await switchVideoSource(pipVideoEl, pipSv.objectUrl);
+        }
+        const pipTargetSec = pipEv
+          ? wrapForwardTime(
+              activeMel ? pipEv.sourceStartSec + Math.max(0, t - activeMel.tSec) : pipEv.sourceStartSec,
+              pipSv?.durationSec,
+              pipEv.sourceStartSec
+            )
+          : 0;
         await seekVideo(pipVideoEl, pipTargetSec, mobile ? 600 : 450);
 
         paintInset(ctx, pipVideoEl, Boolean(activeMel));
@@ -1394,14 +1418,19 @@ export async function buildMvInBrowser(
       timestamp: Math.round((f / FPS) * 1_000_000),
       duration: Math.round((1 / FPS) * 1_000_000),
     });
-    videoEncoder.encode(vf, { keyFrame: f % (FPS * 2) === 0 });
-    vf.close();
+    try {
+      if (encodeErr) throw encodeErr;
+      videoEncoder.encode(vf, { keyFrame: f % (FPS * 2) === 0 });
+    } finally {
+      vf.close();
+    }
 
     // キュー詰まり・スマホGPUメモリ溢れ防止（バックプレッシャ制御）
     const maxQueue = mobile ? 3 : 8;
-    while (videoEncoder.encodeQueueSize > maxQueue) {
+    while (!encodeErr && videoEncoder.encodeQueueSize > maxQueue) {
       await new Promise((r) => setTimeout(r, 12));
     }
+    if (encodeErr) throw encodeErr;
     if (f % 12 === 0) {
       const pct = Math.min(98, Math.round(8 + (f / totalFrames) * 90));
       const curSec = Math.min(Math.round(f / FPS), Math.round(song.durationSec));
@@ -1419,7 +1448,9 @@ export async function buildMvInBrowser(
   onProgress?.(100, "完了！");
   return { url: URL.createObjectURL(blob), extension: "mp4", method: fastFallbackReason ? `標準MP4 (${fastFallbackReason})` : "標準MP4" };
   } finally {
-    // ハードウェア動画デコーダを確実に解放（スマホでの2曲目以降の黒画面・フリーズ防止！）
+    // ハードウェア動画デコーダ・エンコーダを確実に解放（スマホでの2曲目以降の黒画面・フリーズ防止！）
+    try { if (videoEncoder.state !== "closed") videoEncoder.close(); } catch { /* ignore */ }
+    try { if (audioEncoder.state !== "closed") audioEncoder.close(); } catch { /* ignore */ }
     releaseVideoElement(bgVideoEl);
     releaseVideoElement(pipVideoEl);
     for (const v of slotVideoEls) releaseVideoElement(v);

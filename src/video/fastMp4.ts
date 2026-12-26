@@ -6,7 +6,7 @@ import type { ComposedSong, SourceVideo, TimelineEvent, VoiceClip } from "../typ
 
 type Frame = {
   sv: SourceVideo; targetSec: number; mainEv?: TimelineEvent; shownEv?: TimelineEvent;
-  pip?: number; singing: boolean;
+  pip?: { sv: SourceVideo; t: number }; singing: boolean;
 };
 type Context = CanvasRenderingContext2D;
 
@@ -39,7 +39,8 @@ async function decodeScaled(track: InputVideoTrack, times: number[], side: numbe
     output(frame) {
       const sample = new VideoSample(frame, {rotation, flip});
       try {
-        const end = (frame.timestamp + Math.max(1, frame.duration ?? 1)) / 1e6;
+        const frameDurUs = frame.duration && frame.duration > 0 ? frame.duration : 33333;
+        const end = (frame.timestamp + frameDurUs) / 1e6;
         if (next === times.length || end <= times[next] + 0.000001) return;
         const w = sample.displayWidth, h = sample.displayHeight;
         const scale = Math.min(1,side / Math.min(w,h));
@@ -181,7 +182,14 @@ async function decodeRun(duration: number, blob: Blob, times: number[], size: nu
   }
   const { track, sink, minSide } = opened;
   try {
-    const last = Math.max(0, duration - 0.08);
+    let effectiveDur = duration;
+    try {
+      const actualDur = await track.computeDuration();
+      if (Number.isFinite(actualDur) && actualDur > 0.1) {
+        effectiveDur = Number.isFinite(duration) ? Math.min(duration, actualDur) : actualDur;
+      }
+    } catch { /* fallback to caller duration */ }
+    const last = Math.max(0, effectiveDur - 0.08);
     const targets = times.map(t => Math.max(0, Math.min(t, last)));
     let i = 0;
     if (/Android/i.test(navigator.userAgent) && minSide > size * 1.25) {
@@ -226,7 +234,7 @@ function square(size: number) {
 }
 
 export async function renderFastMp4(
-  song: ComposedSong, size: number, fps: number, frames: Frame[], melody: SourceVideo | undefined,
+  song: ComposedSong, size: number, fps: number, frames: Frame[],
   main: (ctx: Context, frame: VideoSample | HTMLCanvasElement, t: number, sv: SourceVideo, active?: TimelineEvent, shown?: TimelineEvent) => void,
   inset: (ctx: Context, image: HTMLCanvasElement, singing: boolean) => void,
   thumbnail: (ctx: Context, sample: VideoSample, size: number) => void,
@@ -296,37 +304,50 @@ export async function renderFastMp4(
           }
         }
       };
-      // Repeated melody notes revisit the same tiny inset. Decode its
-      // requested timestamps in contiguous runs (<=0.6s gap) so distant scenes
+      // Repeated melody notes revisit the same tiny inset (possibly across multiple singing clips).
+      // Group timestamps per video and decode in contiguous runs (<=0.6s gap) so distant scenes
       // in the same video don't decode minutes of unused 4K frames in between.
-      const stamps = [...new Set(frames.flatMap(f => f.pip === undefined ? [] : [f.pip]))].sort((a,b)=>a-b);
-      const cache = new Map<number,HTMLCanvasElement>();
-      if (stamps.length > 512) throw new Error("Inset cache limit");
+      const pipByVideo = new Map<string, { sv: SourceVideo; stamps: Set<number> }>();
+      for (const f of frames) {
+        if (!f.pip) continue;
+        let entry = pipByVideo.get(f.pip.sv.id);
+        if (!entry) {
+          entry = { sv: f.pip.sv, stamps: new Set() };
+          pipByVideo.set(f.pip.sv.id, entry);
+        }
+        entry.stamps.add(f.pip.t);
+      }
+      const totalPipStamps = Array.from(pipByVideo.values()).reduce((sum, e) => sum + e.stamps.size, 0);
+      const cache = new Map<string, HTMLCanvasElement>();
+      if (totalPipStamps > 512) throw new Error("Inset cache limit");
+      // Cache short rhythmic chop frames (e.g. 16th-note otoMAD stutters) so
+      // repeated hits on the same clip start draw in 0ms without re-decoding GOPs.
+      const hitCache = new Map<string, HTMLCanvasElement>();
+      const HIT_CACHE_LIMIT = 72;
       try {
-        if (melody && stamps.length) {
+        if (pipByVideo.size) {
           progress?.(5, "歌声に合わせる映像を準備中…");
           const side = Math.round(size * 0.27);
-          for (let rs = 0; rs < stamps.length;) {
-            let re = rs + 1;
-            while (re < stamps.length && stamps[re] - stamps[re - 1] <= 0.6) re++;
-            const run = stamps.slice(rs, re);
-            await decode(melody, run, (sample, i) => {
-              const small = square(side);
-              thumbnail(small, sample, side);
-              cache.set(run[i], small.canvas);
-            });
-            rs = re;
+          for (const { sv: pipSv, stamps: stampSet } of pipByVideo.values()) {
+            const stamps = [...stampSet].sort((a, b) => a - b);
+            for (let rs = 0; rs < stamps.length;) {
+              let re = rs + 1;
+              while (re < stamps.length && stamps[re] - stamps[re - 1] <= 0.6) re++;
+              const run = stamps.slice(rs, re);
+              await decode(pipSv, run, (sample, i) => {
+                const small = square(side);
+                thumbnail(small, sample, side);
+                cache.set(`${pipSv.id}:${run[i]}`, small.canvas);
+              });
+              rs = re;
+            }
           }
         }
-        // Cache short rhythmic chop frames (e.g. 16th-note otoMAD stutters) so
-        // repeated hits on the same clip start draw in 0ms without re-decoding GOPs.
-        const hitCache = new Map<string, HTMLCanvasElement>();
-        const HIT_CACHE_LIMIT = 72;
         const paintAndAdd = async (index: number, source: SourceVideo, sampleOrCanvas: VideoSample | HTMLCanvasElement) => {
           const frame = frames[index];
           main(ctx, sampleOrCanvas, index / fps, source, frame.mainEv, frame.shownEv);
           if (frame.pip !== undefined) {
-            const image = cache.get(frame.pip);
+            const image = cache.get(`${frame.pip.sv.id}:${frame.pip.t}`);
             if (!image) throw new Error("Missing inset");
             inset(ctx, image, frame.singing);
           }
@@ -372,6 +393,10 @@ export async function renderFastMp4(
           start=end;
         }
       } finally {
+        for (const c of cache.values()) { c.width = 0; c.height = 0; }
+        cache.clear();
+        for (const c of hitCache.values()) { c.width = 0; c.height = 0; }
+        hitCache.clear();
         for (const opened of inputPool.values()) opened.input.dispose();
         inputPool.clear();
       }

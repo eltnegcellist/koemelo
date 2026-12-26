@@ -1082,7 +1082,10 @@ function singingLead(clips:VoiceClip[], notes: MelodySpec["notes"], chronologica
   let last: typeof pool[number] | undefined;
   function sing(pitch:number, tSec:number, maxSec:number):VoicePlacement {
     const target = pitch + transpose;
-    const ordered = Math.floor(index++ * pool.length / (2 * pitches.length));
+    // 成長順の2番（後半サビ）は、最古に戻らないよう後半寄り（50%〜100%）の新しい声から順に選ぶ
+    const startIdx = chronological ? Math.floor(pool.length * 0.5) : 0;
+    const span = Math.max(1, pool.length - startIdx);
+    const ordered = Math.min(pool.length - 1, startIdx + Math.floor((index++ * span) / Math.max(1, pitches.length)));
     let chosen = pool[ordered], score = Infinity;
     for (const take of chronological ? [chosen] : pool) {
       const delta = Math.abs(target - take.midi);
@@ -1202,14 +1205,14 @@ function mixBackingWithVoices(
 
   for (const pl of placements) {
     const pcm = pl.clip.pcm;
-    const rate = pl.pitchSemis ? Math.pow(2, pl.pitchSemis / 12) : 1.0;
+    const rate = (pl.pitchSemis ? Math.pow(2, pl.pitchSemis / 12) : 1.0) * (pl.clip.sampleRate / sr);
     const availOut = Math.floor((pcm.length - 1) / rate);
     const isShortOtomat = pl.kind === "otomat_hit" || pl.kind === "otomat_scratch";
     const minChopS =
       pl.kind === "sung_phrase" || pl.kind === "melody_voice"
         ? 0
         : isShortOtomat
-        ? Math.round(0.06 * sr)
+        ? Math.round(0.03 * sr)
         : Math.round(0.12 * sr);
     const maxS = Math.min(availOut, Math.max(minChopS, Math.round(pl.maxSec * sr)));
     const sIdx = Math.max(0, Math.round(pl.tSec * sr));
@@ -1672,6 +1675,9 @@ function scheduleBandBar(
 
 /** 声の対象（赤ちゃんだけ / 親の声もいっしょ）でプールを厳密に絞り込む（0件時に大人へフォールバックしない） */
 function filterByVoiceScope(clips: VoiceClip[], scope: VoiceScope): VoiceClip[] {
+  if (clips.length === 0) {
+    throw new Error("使える音声がありません。動画を取り込んでください。");
+  }
   if (scope === "with_family") return clips;
   const babyOnly = clips.filter((c) => c.speakerType === "baby");
   if (babyOnly.length === 0) {
@@ -1771,10 +1777,13 @@ export async function composeMelodySongInBrowser(
   }
 ): Promise<ComposedSong> {
   const seed = opts.seed ?? Math.floor(100 + Math.random() * 9000);
+  const createdAt = Date.now();
   const rng = mulberry32(seed);
   const scope = opts.voiceScope || "baby_only";
   const variety = opts.voiceVariety || "many";
   const playOrder: PlayOrder = opts.playOrder || "random";
+  const mvLayout: MvLayout = opts.mvLayout;
+  const videoFit: VideoFit | undefined = opts.videoFit;
   filterByVoiceScope(clips, scope);
 
   const realBands = BAND_PRESETS.filter((b) => b.id !== "auto");
@@ -1795,14 +1804,35 @@ export async function composeMelodySongInBrowser(
   const b2s = (b: number) => (b * 60) / bpm;
 
   const melBars = Math.max(4, Math.floor(mel.chordsPerHalfBar.length / 2));
-  const totalBars = 2 + melBars + 4 + melBars + 2; // Intro(2) + A + Interlude(4) + A' + Outro(2)
+  const secondVerseBars = mel.secondVerseChordsPerHalfBar
+    ? Math.max(4, Math.floor(mel.secondVerseChordsPerHalfBar.length / 2))
+    : melBars;
+  const totalBars = 2 + melBars + 4 + secondVerseBars + 2; // Intro(2) + 1番 + 間奏(4) + 2番 + Outro(2)
   const totalSec = b2s(totalBars * bpb) + 2.6;
 
   const ctx = new OfflineAudioContext(2, Math.ceil(totalSec * 48000), 48000);
   if (typeof ctx.suspend === "function" && typeof ctx.resume === "function") deferredNotes.set(ctx, []);
   // 童謡・オリジナルは基本たくさん（最大24音源）。厳選・ちらつき防止(focused)時は4音源！
   const targetN = variety === "many" ? 24 : 4;
-  const rawFresh = selectBalancedClips(clips, scope, pastSongs, targetN, seed);
+  let rawFresh: VoiceClip[];
+  if (playOrder === "chronological") {
+    // 成長順（古い順）: 全クリップを撮影日昇順に並べ、最古〜最新まで均等にサンプリングする
+    const scoped = filterByVoiceScope(clips, scope);
+    const dated = scoped.filter((c) => !!c.dateLabel).sort(compareClipsChronologically);
+    const ordered = dated.length >= Math.min(4, scoped.length)
+      ? dated
+      : [...scoped].sort(compareClipsChronologically);
+    if (ordered.length <= targetN) {
+      rawFresh = ordered;
+    } else {
+      rawFresh = Array.from({ length: targetN }, (_, idx) => {
+        const pos = Math.round((idx * (ordered.length - 1)) / Math.max(1, targetN - 1));
+        return ordered[pos];
+      });
+    }
+  } else {
+    rawFresh = selectBalancedClips(clips, scope, pastSongs, targetN, seed);
+  }
   const fresh = playOrder === "chronological" ? [...rawFresh].sort(compareClipsChronologically) : rawFresh;
   const babyFresh =
     playOrder === "chronological"
@@ -1826,21 +1856,26 @@ export async function composeMelodySongInBrowser(
   let bIdx = 0;
   let turnIdx = 0;
   let chronoIdx = 0;
-  // Spoken cues in the intro and interlude.
-  const expectedChronoSteps = 5;
+  // 曲全体での合いの手・間奏の呼び出し回数を正確に計算し、最古→最新へ均等に単調増加させる！
+  // （フル尺化しても前半のインデックスが元の曲と一致するよう、前半の総ステップ数を基準にする）
+  const firstHalfChronoSteps =
+    1 + // Intro
+    Math.floor(melBars / 2) + // 1番の合いの手
+    4 + // 間奏1
+    Math.floor(secondVerseBars / 2); // 2番の合いの手
+  const expectedChronoSteps = Math.max(1, firstHalfChronoSteps - 1);
   const pickBalanced = (prefCat: "laugh" | "babble") => {
     if (playOrder === "chronological") {
-      // 成長順: 決して古い日付へ折り返さない単調増加（0 → fresh.length - 1）！
+      // 成長順: 前半は元の曲と完全一致で 0 → 1 へ単調増加。フル尺後半も最新寄りをキープし古い日付へ戻らない！
       const step = chronoIdx++;
-      const frac = Math.min(1, step / Math.max(1, expectedChronoSteps));
+      const frac = Math.min(1, step / expectedChronoSteps);
       if (scope === "with_family" && babyFresh.length > 0 && familyFresh.length > 0) {
         const wantBabyTurn = turnIdx++ % 2 === 0;
         const pool = wantBabyTurn ? babyFresh : familyFresh;
-        // 全体の時刻進行(frac)に最も近い日付を単調に選ぶ
-        const idx = Math.min(pool.length - 1, Math.floor(frac * pool.length));
+        const idx = Math.min(pool.length - 1, Math.floor(frac * (pool.length - 1)));
         return pool[idx];
       }
-      const idx = Math.min(fresh.length - 1, Math.floor(frac * fresh.length));
+      const idx = Math.min(fresh.length - 1, Math.floor(frac * (fresh.length - 1)));
       return fresh[idx];
     }
     if (scope === "with_family" && babyFresh.length > 0 && familyFresh.length > 0) {
@@ -1864,15 +1899,18 @@ export async function composeMelodySongInBrowser(
 
   const placements: VoicePlacement[] = [];
   const vocalMelodyNotes = mel.secondVerseNotes ?? mel.notes;
-  const {sing,keyShift} = singingLead(babyFresh, vocalMelodyNotes, playOrder === "chronological");
+  const leadPool = babyFresh.length ? babyFresh : fresh;
+  const {sing,keyShift} = singingLead(leadPool, vocalMelodyNotes, playOrder === "chronological");
 
   // 1. Intro (2小節)
   scheduleBandBar(ctx, bank, 0, ["C", "Am"], bpm, keyShift, band.groove, band, { mode: "intro", beatsPerBar: bpb });
   scheduleBandBar(ctx, bank, 1, ["F", "G"], bpm, keyShift, band.groove, band, { mode: "full", fill: true, beatsPerBar: bpb });
+  const introStartBeat = pickupBeats > 0 ? bpb * 0.8 : bpb * 1.5;
+  const introMaxBeats = Math.max(0.8, 2 * bpb - pickupBeats - introStartBeat - 0.15);
   placements.push({
     clip: pickLaugh(),
-    tSec: b2s(pickupBeats > 0 ? bpb * 0.8 : bpb * 1.5),
-    maxSec: b2s(pickupBeats > 0 ? Math.max(1.2, bpb * 1.1) : 2.0),
+    tSec: b2s(introStartBeat),
+    maxSec: b2s(Math.min(pickupBeats > 0 ? Math.max(1.2, bpb * 1.1) : 2.0, introMaxBeats)),
     gain: 1.05,
     pan: 0,
     kind: "laugh",
@@ -1917,13 +1955,15 @@ export async function composeMelodySongInBrowser(
         beatsPerBar: bpb,
       });
       const bs = (curBar + b) * bpb;
-      // 1番・2番とも2小節おきに合いの手の生声を配置（2番は中央の歌声と分離するよう左右に振って賑やかに掛け合う）
+      // 1番・2番とも2小節おきに合いの手の生声を拍の頭へ配置（4拍子は3拍目=2.0、3拍子はアウフタクトを避け2拍目=1.0）
       if (b % 2 === 1) {
         const isBabble = b % 4 === 1;
+        const cueBeat = bpb >= 4 ? 2.0 : 1.0;
+        const maxCueBeats = Math.max(0.75, bpb - cueBeat - (pickupBeats > 0 && bpb < 4 ? pickupBeats : 0) - 0.15);
         placements.push({
           clip: isBabble ? pickBabble() : pickLaugh(),
-          tSec: b2s(bs + Math.max(0.5, bpb - 1.5)),
-          maxSec: b2s(rep === 1 ? 1.35 : 1.6),
+          tSec: b2s(bs + cueBeat),
+          maxSec: b2s(Math.min(rep === 1 ? 1.35 : 1.6, maxCueBeats)),
           gain: rep === 1 ? 0.90 : 1.02,
           pan: rep === 1 ? (isBabble ? -0.35 : 0.35) : (isBabble ? -0.15 : 0.15),
           kind: isBabble ? "babble" : "laugh",
@@ -1995,9 +2035,9 @@ export async function composeMelodySongInBrowser(
     id: `song_${Date.now().toString(36)}`,
     title: `${mel.name} / ${band.name}（${scopeTag}${orderTag}・BPM ${bpm}）`,
     mode: "melody",
-    mvLayout: opts.mvLayout,
+    mvLayout,
     playOrder,
-    videoFit: opts.videoFit,
+    videoFit,
     fastMode: opts.fastMode,
     bpm,
     durationSec: Number(mixed.duration.toFixed(2)),
@@ -2006,7 +2046,7 @@ export async function composeMelodySongInBrowser(
     audioBuffer: mixed,
     wavUrl: encodeStereoWavUrl(mixed),
     mp4Url: null,
-    createdAt: Date.now(),
+    createdAt,
   };
 }
 
@@ -2649,7 +2689,8 @@ export async function composeBabyRapInBrowser(
       for (const n of notes) {
         if (n.long) {
           pushOtomatPhrase(n.slot, baseBeat + n.b, n.dur, n.pan, n.semi, phraseGain, {
-            dubEcho: n.dubEcho,
+            // 長尺フレーズへの4重ダブエコーは音重なり・歪みの原因になるため短めのフレーズのみ許可
+            dubEcho: n.dubEcho && n.dur <= 0.55,
           });
         } else {
           pushOtomatHit(n.slot, baseBeat + n.b, n.dur, n.pan, n.semi, hitGain, {
@@ -2820,7 +2861,7 @@ export async function composeBabyRapInBrowser(
             { b: 2.75, slot: aSlot, pan: -0.38, semi: 0 + lift, dur: 0.20 },
           ];
       emitNotes(b1, hookBar2, 1.18, 1.24);
-      pushOtomatDrop(punchSlot, b1 + 3.0, 1.15, 1.26);
+      pushOtomatDrop(punchSlot, b1 + 3.0, 0.92, 1.26);
     };
 
     // ドロップ用B: ラスサビ掛け合い（4分コール＆16分レスポンスの極上緩急！）
@@ -2859,7 +2900,7 @@ export async function composeBabyRapInBrowser(
         { b: 2.75, slot: aSlot, pan: -0.38, semi: 0 + lift, dur: 0.20 },
       ];
       emitNotes(b1, climax2, 1.20, 1.26);
-      pushOtomatDrop(punchSlot, b1 + 3.0, 1.15, 1.28);
+      pushOtomatDrop(punchSlot, b1 + 3.0, 0.92, 1.28);
     };
 
     // ビルドアップ共通（2小節: 8分→16分加速＋オプションで最後32分連打・音程は0→+4半音の自然な範囲！）
@@ -2898,7 +2939,7 @@ export async function composeBabyRapInBrowser(
       for (const [idx, b] of fastBeats.entries()) {
         const sIdx = idx % 2 === 0 ? aSlot : bSlot;
         const stair = Math.min(4, Math.floor((idx / fastBeats.length) * 4) + lift);
-        pushOtomatHit(sIdx, b1 + b, superFast && b >= 1.25 ? 0.12 : 0.16, idx % 2 === 0 ? -0.44 : 0.44, stair, 1.18);
+        pushOtomatHit(sIdx, b1 + b, superFast && b >= 1.25 ? 0.12 : 0.16, idx % 2 === 0 ? -0.44 : 0.44, stair, 1.18, { dubEcho: false });
       }
       // 2拍目〜2.5拍目は完全無音の「溜め」→ 2.5拍目に決め声オチ！
       pushOtomatDrop(punchSlot, b1 + 2.5, 1.45, 1.26);
